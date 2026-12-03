@@ -67,7 +67,9 @@ const FOG = [0.49, 0.51, 0.50];
 const STORM_FOG = [0.19, 0.21, 0.23];
 const EVENT_FIRST = [90, 150];   // segundos até o primeiro desastre (mín, máx)
 const EVENT_NEXT  = [90, 180];   // calmaria entre desastres
-const TESTE = "";                // para testar: "chuva", "tornado", "poeira", "terremoto", "tsunami", "incendio", "meteoros", "fumaca", "calor", "cratera", "noite" ou "luasangue"
+const TESTE = "";                // para testar: "chuva", "tornado", "poeira", "terremoto", "tsunami", "incendio", "meteoros", "fumaca", "calor", "cratera", "enchente", "geiser", "erupcao", "militar", "noite", "luasangue"; variantes: "tornado:fogo|tubarao|duplo|hiper", "chuva:acida|granizo", "tsunami:lava", "poeira:neve", "luasangue:sorridente"
+const [TESTE_TIPO, TESTE_VAR] = TESTE.split(":");
+const REBUILD = 180;             // segundos que uma casa fica destruída
 const IDLE_LIMIT = 600;             // 10 minutos parado = tontura
 const STEP_LEN = 0.72, RUN_LEN = 1.15;
 
@@ -126,7 +128,7 @@ uniform sampler2D uTex;
 uniform vec3 uFog;
 uniform float uLight, uTime;
 uniform sampler2D uBurn, uNoise, uCrackTex;
-uniform float uCrack;
+uniform float uCrack, uSnow;
 uniform vec4 uHoles[3], uCut;
 varying vec2 vUv, vMap, vRel;
 varying float vFog, vLight;
@@ -167,6 +169,10 @@ void main(){
     float spark = smoothstep(0.60, 0.70, texture2D(uNoise, vMap*113.0).r);
     glow = spark*mark.g*smoothstep(0.3, 0.7, amount)*(0.65 + 0.35*sin(uTime*6.0 + grain*60.0));
   }
+  if (uSnow > 0.001){
+    float cover = clamp(uSnow*1.5 - texture2D(uNoise, vMap*17.0).r*0.7, 0.0, 1.0);
+    c = mix(c, vec3(0.80,0.84,0.90)*(0.75 + dot(c, vec3(0.33))*0.9), cover);
+  }
   c = c*uLight + vec3(1.0, 0.36, 0.04)*glow;
   c = mix(c, uFog, vFog);
   gl_FragColor = vec4(c, 1.0);
@@ -181,7 +187,7 @@ const skyFS = COMMON + `
 uniform sampler2D uTex;
 uniform vec3 uFog, uRight, uUp, uFwd;
 uniform vec2 uTan, uDrift1, uDrift2;
-uniform float uStorm, uFlash, uDust, uClear, uNight, uOrbSize;
+uniform float uStorm, uFlash, uDust, uClear, uNight, uOrbSize, uSmile;
 uniform vec3 uOrb;
 uniform vec4 uSkyTint, uOrbColor;
 varying vec2 vP;
@@ -212,6 +218,23 @@ void main(){
     vec3 face = uOrbColor.rgb*mix(spots, 1.1, uClear);
     c = mix(c, face, disk*cover*uOrbColor.a);
     c += uOrbColor.rgb*halo*uOrbColor.a*cover;
+    if (uSmile > 0.01 && facing > 0.9){
+      vec3 ax = normalize(cross(vec3(0.0,1.0,0.0), uOrb)), ay = cross(uOrb, ax);
+      vec2 q = vec2(dot(d, ax), dot(d, ay))/sqrt(2.0*(1.0 - uOrbSize));
+      if (length(q) < 1.0){
+        c = mix(c, uOrbColor.rgb*(0.86 + spots*0.12), uSmile);
+        float eye = length((vec2(abs(q.x), q.y) - vec2(0.37, 0.3))*vec2(1.0, 1.5));
+        float top = -0.16 + q.x*q.x*0.42, low = -0.72 + q.x*q.x*1.15;
+        float mouth = step(abs(q.x), 0.82)*step(q.y, top)*step(low, q.y);
+        float deep = min(top - q.y, q.y - low);
+        float tooth = max(step(deep, 0.13)*step(0.5, fract((q.x + 1.0)*5.5)), step(deep, 0.05));
+        vec3 dark = vec3(0.03,0.012,0.01);
+        c = mix(c, dark, uSmile*step(eye, 0.21)*step(0.07, eye));
+        c = mix(c, mix(dark, vec3(0.9,0.86,0.68), tooth), uSmile*mouth);
+      }
+    }
+  }
+  if (false){
   }
   gl_FragColor = vec4(c + uFlash*vec3(0.55,0.6,0.68), 1.0);
 }`;
@@ -225,12 +248,14 @@ uniform mat4 uVP;
 uniform mat3 uRot;
 uniform vec3 uPos, uFogRange;
 uniform vec2 uSnap;
+uniform float uBias;
 varying vec2 vUv;
 varying float vFog, vShade;
 void main(){
   vec3 w = uRot * aPos + uPos;
   vec4 p = uVP * vec4(w, 1.0);
   if (p.w > 0.15) p.xy = floor(p.xy / p.w * uSnap + 0.5) / uSnap * p.w;
+  p.z -= uBias * p.w;
   gl_Position = p;
   vUv = aUv;
   vShade = aShade;
@@ -257,7 +282,7 @@ const postFS = COMMON + `
 uniform sampler2D uTex;
 uniform float uTime, uDizzy, uDark, uBlood, uBlack, uWater, uFire;
 uniform vec3 uGrade;
-uniform float uScare;
+uniform float uScare, uLava;
 uniform vec2 uRes;
 varying vec2 vP;
 float h(vec2 p){ vec3 q = fract(vec3(p.xyx)*0.1031); q += dot(q, q.yzx+33.33); return fract((q.x+q.y)*q.z); }
@@ -310,7 +335,8 @@ void main(){
     vec2 w = uv + vec2(sin(uv.y*19.0 + uTime*7.0), cos(uv.x*13.0 + uTime*5.0))*0.035;
     float n = vn(w*7.0 + vec2(uTime*2.0, -uTime*3.0));
     vec3 deep = texture2D(uTex, w).rgb*0.35 + mix(vec3(0.03,0.09,0.09), vec3(0.20,0.30,0.27), n*n);
-    c = mix(c, deep, uWater);
+    vec3 melt = mix(vec3(0.45,0.04,0.0), vec3(1.0,0.55,0.05), smoothstep(0.3, 0.75, vn(w*6.0 - vec2(uTime, uTime*2.0))));
+    c = mix(c, mix(deep, melt, uLava), uWater);
   }
   if (uBlood > 0.001){
     vec2 q = gl_FragCoord.xy;
@@ -406,8 +432,8 @@ function buffer(target, data){
   return b;
 }
 function initGL(){
-  ground = program(groundVS, groundFS, ["uVP","uCenter","uPlayer","uSnap","uTex","uFog","uLight","uFogK","uBurn","uNoise","uTime","uCrackTex","uCrack","uHoles[0]","uCut"]);
-  sky = program(skyVS, skyFS, ["uTex","uFog","uRight","uUp","uFwd","uTan","uDrift1","uDrift2","uStorm","uFlash","uDust","uClear","uNight","uOrbSize","uOrb","uSkyTint","uOrbColor"]);
+  ground = program(groundVS, groundFS, ["uVP","uCenter","uPlayer","uSnap","uTex","uFog","uLight","uFogK","uBurn","uNoise","uTime","uCrackTex","uCrack","uSnow","uHoles[0]","uCut"]);
+  sky = program(skyVS, skyFS, ["uTex","uFog","uRight","uUp","uFwd","uTan","uDrift1","uDrift2","uStorm","uFlash","uDust","uClear","uNight","uOrbSize","uOrb","uSkyTint","uOrbColor","uSmile"]);
 
   const N = HALF*2, verts = [], idx = [];
   for (let z=0; z<=N; z++) for (let x=0; x<=N; x++) verts.push(x-HALF, z-HALF);
@@ -503,11 +529,11 @@ function solid(p, x0, z0, x1, z1, h=2.6){ const c = {p, x0, z0, x1, z1, h}; coll
 /* --- casas --- */
 // coordenadas dos móveis são relativas ao centro; a frente (porta) fica em -z
 const HOUSE_PLANS = [
-  { x:HX, z:HZ, hw:2.6, hd:2.2, dx:0, wall:"wood", roof:"roof", well:true,
+  { x:HX, z:HZ, clock:0.2, hw:2.6, hd:2.2, dx:0, wall:"wood", roof:"roof", well:true,
     front:[-1.6,1.6], back:[-1.3], left:[0.9], right:[-0.8],
     furniture(f){ f.table(1.1,0.7, 2.1,1.4); f.bed(-2.4,-0.1, -1.35,2.0); f.chimney(1.45,0.5); } },
   // duas peças lado a lado: cozinha e quarto
-  { x:-58, z:8, hw:4.2, hd:2.3, dx:-1.7, wall:"wood2", roof:"roof2",
+  { x:-58, z:8, clock:-2.3, hw:4.2, hd:2.3, dx:-1.7, wall:"wood2", roof:"roof2",
     front:[-3.35,0, 2.4], back:[-2.2,2.6], left:[0], right:[-0.6],
     partition:{ axis:"x", at:0.7, gap:[-0.75,0.45] },
     furniture(f){
@@ -517,7 +543,7 @@ const HOUSE_PLANS = [
       f.rug(1.5,-1.4, 3.1,0.1); f.crate(3.3,-2.05, 0.65); f.chimney(-3.6,0.45);
     } },
   // varanda na frente, lareira, estante e sofá
-  { x:36, z:-72, hw:3.0, hd:2.6, dx:0.35, wall:"wood3", roof:"roof3", porch:true,
+  { x:36, z:-72, clock:-0.1, hw:3.0, hd:2.6, dx:0.35, wall:"wood3", roof:"roof3", porch:true,
     front:[-1.7,2.3], back:[1.0], left:[1.7], right:[-0.9],
     furniture(f){
       f.fireplace(-2.82,-0.75); f.rug(-1.9,-0.9, 0.2,1.0); f.sofa(-0.55,-0.7);
@@ -525,7 +551,7 @@ const HOUSE_PLANS = [
       f.table(1.85,-1.9, 2.75,-1.15); f.chair(1.3,-1.75,"left"); f.barrel(-2.35,-3.35,true); f.crate(2.1,-3.9, 0.6, true);
     } },
   // casa comprida: sala na frente e depósito com cama nos fundos
-  { x:-46, z:-62, hw:2.9, hd:3.7, dx:-0.9, wall:"wood2", roof:"roof",
+  { x:-46, z:-62, clock:0.5, hw:2.9, hd:3.7, dx:-0.9, wall:"wood2", roof:"roof",
     front:[1.25], back:[-1.3,1.3], left:[-1.8,1.9], right:[-2.4,1.8],
     partition:{ axis:"z", at:0.35, gap:[0.35,1.6] },
     furniture(f){
@@ -535,7 +561,7 @@ const HOUSE_PLANS = [
       f.barrel(2.25,2.2); f.crate(1.25,2.9, 0.6); f.stand(-0.55,2.9); f.chimney(-2.2,-0.15);
     } },
   // casarão com cerca: cozinha, sala e quarto, com varanda e quintal
-  { x:66, z:56, hw:6.0, hd:4.5, dx:0, wall:"wood3", roof:"roof2", porch:true,
+  { x:66, z:56, clock:0.2, hw:6.0, hd:4.5, dx:0, wall:"wood3", roof:"roof2", porch:true,
     yard:{ side:5.5, front:7.5, back:4.5 },
     front:[-4.2,-1.35,1.35,4.2], back:[-3.9,0.1,3.9], left:[-3.0,1.4], right:[-3.0,0.2,3.0],
     partitions:[ { axis:"x", at:-2.1, gap:[-1.4,-0.15] }, { axis:"x", at:2.0, gap:[-0.2,1.05] } ],
@@ -553,20 +579,29 @@ const HOUSE_PLANS = [
       // varanda
       f.barrel(-4.9,-5.35,true); f.crate(4.4,-5.8, 0.65, true); f.crate(5.2,-5.65, 0.5, true);
       f.chimney(-5.6,-1.2);
+    } },
+  // casa anti-desastres: metal verde, teto reto, porta de ferro e janelão
+  { x:24, z:-18, hw:3.0, hd:2.4, dx:-1.4, safe:true, clock:-1.65,
+    furniture(f){
+      f.bed(-2.8,0.0, -1.78,2.2); f.nightstand(-1.7,1.72); f.fridge(-1.1,1.55);
+      f.desk(0.35,1.5, 1.95,2.18); f.chair(0.92,0.75,"front"); f.rug(-0.8,-1.2, 1.6,0.4);
     } }
 ];
 const houses = [], yards = [], swings = [];   // swings = tudo que abre e fecha (portas e portões)
 const key = { x:0, y:0, z:0, house:null, stand:null, taken:false, gpu:null };
 
 function buildHouse(plan){
-  const h = { plan, x:plan.x, z:plan.z, hw:plan.hw, hd:plan.hd, pieces:[], intact:true, stand:null,
+  const h = { plan, safe:!!plan.safe, x:plan.x, z:plan.z, hw:plan.hw, hd:plan.hd, pieces:[], intact:true, stand:null,
     door:{ piece:null, angle:0, target:0, x:plan.x + plan.dx - 0.55, z:plan.z - plan.hd } };
   houses.push(h);
   const cx = h.x, cz = h.z, L = cx-h.hw, R = cx+h.hw, F = cz-h.hd, B = cz+h.hd, T = 0.18, H = 2.5;
   const W = plan.wall, OUT = 0.95, IN = 0.5;
   const add = (build, opts, tags={}) => {
-    const p = piece(build, opts); p.house = h; Object.assign(p, tags); h.pieces.push(p); return p;
+    const p = piece(build, opts); p.house = h; Object.assign(p, tags); h.pieces.push(p);
+    if (h.safe){ p.tough = true; p.flammable = false; }
+    return p;
   };
+  if (h.safe) return buildSafe(h, add, plan);
   add(g => box(g("floor"), L,0,F, R,FLOOR,B, [0.5,0.5,0.5,0.5,0.62,0.3]), {fixed:true});
   add(g => box(g("stone"), h.door.x-0.15,0,F-0.45, h.door.x+1.25,0.05,F), {fixed:true});
 
@@ -615,7 +650,7 @@ function buildHouse(plan){
   const slope = RH/h.hd, over = 0.4;
   for (let i=0;i<strips;i++) for (const [zEdge, sh] of [[F-over, 0.95],[B+over, 0.68]]){
     const a = x0+step*i, b = a+step, ye = H - over*slope + 0.02, yr = H+RH+0.04;
-    add(g => quad(g(plan.roof), [a,ye,zEdge],[b,ye,zEdge],[b,yr,cz],[a,yr,cz], sh), {}, {upper:true});
+    add(g => quad(g(plan.roof), [a,ye,zEdge],[b,ye,zEdge],[b,yr,cz],[a,yr,cz], sh), {}, {upper:true, roofStrip:true});
   }
   // porta
   h.door.piece = add(g => {
@@ -643,8 +678,52 @@ function buildHouse(plan){
   }
 
   furnish(h, add, plan);
+  buildClock(h, add, plan.clock);
   if (plan.well) buildWell(add);
   if (plan.yard) buildYard(h, add, plan.yard);
+}
+
+// casa anti-desastres
+function buildSafe(h, add, plan){
+  const cx = h.x, cz = h.z, L = cx-h.hw, R = cx+h.hw, F = cz-h.hd, B = cz+h.hd, T = 0.18, H = 2.5;
+  const dx0 = h.door.x, dx1 = dx0 + 1.1, w0 = cx-0.35, w1 = cx+2.55, wy0 = 0.95, wy1 = 1.95;
+  add(g => box(g("concrete"), L,0,F, R,FLOOR,B, [0.5,0.5,0.5,0.5,0.55,0.3]), {fixed:true, kind:"metal"});
+  add(g => box(g("concrete"), dx0-0.2,0,F-0.55, dx1+0.2,0.05,F), {fixed:true, kind:"metal"});
+  const wall = (x0,z0,x1,z1, shades, y0=0, y1=H, block=true) => {
+    const p = add(g => box(g("armor"), x0,y0,z0, x1,y1,z1, shades), {kind:"metal"}, {wall:true});
+    if (block) solid(p, x0,z0,x1,z1);
+    return p;
+  };
+  const front = [0.95,0.5,0.7,0.6,0.9,0.4], back = [0.5,0.72,0.6,0.6,0.9,0.4];
+  wall(L,F, dx0,F+T, front); wall(dx1,F, cx+1.0,F+T, front); wall(cx+1.0,F, R,F+T, front);
+  wall(dx0,F, dx1,F+T, front, 2.11, H, false);
+  wall(L,B-T, w0,B, back); wall(w1,B-T, R,B, back);
+  wall(w0,B-T, w1,B, back, 0, wy0); wall(w0,B-T, w1,B, back, wy1, H, false);
+  wall(L,F+T, L+T,B-T, [0.7,0.6,0.78,0.5,0.9,0.4]); wall(R-T,F+T, R,B-T, [0.7,0.6,0.5,0.68,0.9,0.4]);
+  // moldura do janelão
+  add(g => {
+    const m = g("iron"), s = [1.2,1.0,1.1,1.0,1.4,0.8];
+    for (const y of [wy0-0.06, wy1]) box(m, w0-0.06,y,B-T-0.04, w1+0.06,y+0.06,B+0.04, s);
+    for (const x of [w0-0.06, w1]) box(m, x,wy0,B-T-0.04, x+0.06,wy1,B+0.04, s);
+  }, {kind:"metal"}, {upper:true});
+  // telhado reto, como um chapéu
+  add(g => {
+    box(g("armor"), L-0.4,H,F-0.4, R+0.4,H+0.2,B+0.4, [0.75,0.55,0.65,0.55,0.95,0.38]);
+    box(g("armor"), L+0.15,H+0.2,F+0.15, R-0.15,H+0.5,B-0.15, [0.9,0.65,0.75,0.65,1.1,0.3]);
+    for (const x of [L-0.43, R+0.35]) for (const z of [F-0.43, B+0.35]) box(g("iron"), x,H-0.04,z, x+0.08,H+0.24,z+0.08);
+  }, {kind:"metal"}, {upper:true, roofStrip:true});
+  // porta de ferro
+  h.door.piece = add(g => {
+    const d = g("safedoor"), x = dx0, y = FLOOR;
+    for (const [z,sh] of [[F+0.02,1.0],[F+0.15,0.65]])
+      quad(d, [x,y,z],[x+1.1,y,z],[x+1.1,y+2.05,z],[x,y+2.05,z], sh, [0,0, 1,0, 1,1, 0,1]);
+    box(g("iron"), x,y,F+0.021, x+0.05,y+2.05,F+0.149); box(g("iron"), x+1.05,y,F+0.021, x+1.1,y+2.05,F+0.149);
+    for (const z of [F-0.05, F+0.15]) box(g("brass"), x+0.86,y+0.95,z, x+0.98,y+1.1,z+0.07);
+  }, {origin:[dx0, 0, F+0.085], kind:"metal"});
+  h.door.piece.hinge = h.door; h.door.w = 1.1; h.door.h = 2.2; h.door.iron = true; h.door.locked = true;
+  swings.push(h.door);
+  furnish(h, add, plan);
+  buildClock(h, add, plan.clock);
 }
 
 // cerca de madeira em volta do terreno, com portão na frente
@@ -785,6 +864,31 @@ function furnish(h, add, plan){
       });
       h.keySpot = [cx+a+0.275, 0.615, cz+b+0.2];
     },
+    // computador antigo em cima da mesa
+    desk(a,b,c,d){ thing(a,b,c,d,0.8, (g,x0,z0,x1,z1) => {
+      box(g("floor"), x0,0.7,z0, x1,0.76,z1); legs(g, x0+0.04,z0+0.04,x1-0.04,z1-0.04, Y,0.7);
+      const m = x0+0.62, k = [1.1,0.8,0.9,0.75,1.2,0.5];
+      box(g("beige"), m-0.14,0.76,z1-0.34, m+0.14,0.8,z1-0.14, k);
+      box(g("beige"), m-0.27,0.8,z1-0.34, m+0.27,1.2,z1-0.12, k);
+      box(g("beige"), m-0.17,0.86,z1-0.12, m+0.17,1.14,z1-0.02, k);
+      quad(g("screen"), [m-0.21,0.86,z1-0.345],[m+0.21,0.86,z1-0.345],[m+0.21,1.15,z1-0.345],[m-0.21,1.15,z1-0.345], 1.35, [0,0, 1,0, 1,1, 0,1]);
+      box(g("beige"), m-0.26,0.76,z0+0.07, m+0.2,0.795,z0+0.25, k);
+      quad(g("keys"), [m-0.24,0.797,z0+0.09],[m+0.18,0.797,z0+0.09],[m+0.18,0.797,z0+0.23],[m-0.24,0.797,z0+0.23], 1, [0,0, 1,0, 1,1, 0,1]);
+      box(g("beige"), m+0.29,0.76,z0+0.1, m+0.36,0.79,z0+0.19, k);
+      box(g("beige"), x1-0.34,0.76,z1-0.45, x1-0.1,1.17,z1-0.08, k);
+      box(g("iron"), x1-0.3,1.02,z1-0.465, x1-0.14,1.05,z1-0.45);
+    }, {kind:"metal"}); },
+    nightstand(a,b){ thing(a,b,a+0.48,b+0.46,0.55, (g,x0,z0,x1,z1) => {
+      box(g("door"), x0,Y,z0, x1,0.52,z1); box(g("floor"), x0-0.03,0.52,z0-0.03, x1+0.03,0.56,z1);
+      box(g("brass"), x0+0.2,0.32,z0-0.02, x0+0.28,0.37,z0);
+      box(g("iron"), x0+0.19,0.56,z0+0.2, x0+0.23,0.76,z0+0.24); box(g("lamp"), x0+0.11,0.76,z0+0.12, x0+0.31,0.9,z0+0.32);
+    }, {kind:"metal"}); },
+    fridge(a,b){ thing(a,b,a+0.62,b+0.62,1.0, (g,x0,z0,x1,z1) => {
+      const k = [1.2,0.8,0.95,0.8,1.25,0.5];
+      box(g("enamel"), x0,Y+0.04,z0, x1,0.98,z1, k);
+      box(g("iron"), x0,0.7,z0-0.012, x1,0.715,z0);
+      for (const [lo,hi] of [[0.76,0.92],[0.34,0.62]]) box(g("iron"), x0+0.07,lo,z0-0.05, x0+0.11,hi,z0);
+    }, {kind:"metal"}); },
     chimney(a,b){
       const RH = h.hd*0.66, y = 2.5 + RH*(1 - Math.abs(b)/h.hd);
       add(g => box(g("stone"), cx+a,y-0.15,cz+b, cx+a+0.5,y+1.15,cz+b+0.5), {kind:"stone"}, {upper:true});
@@ -1013,8 +1117,8 @@ function initWorldGL(){
     for (const n of uni) u[n] = gl.getUniformLocation(p, n);
     return { p, u };
   };
-  mesh = make(meshFS, meshVS, ["uVP","uRot","uPos","uFogRange","uSnap","uTex","uFog","uTint","uLight","uAlpha"], ["aPos","aUv","aShade"]);
-  post = make(postFS, skyVS, ["uTex","uTime","uDizzy","uDark","uBlood","uBlack","uWater","uFire","uGrade","uScare","uRes"], ["aPos"]);
+  mesh = make(meshFS, meshVS, ["uVP","uRot","uPos","uFogRange","uSnap","uTex","uFog","uTint","uLight","uAlpha","uBias"], ["aPos","aUv","aShade"]);
+  post = make(postFS, skyVS, ["uTex","uTime","uDizzy","uDark","uBlood","uBlack","uWater","uFire","uGrade","uScare","uRes","uLava"], ["aPos"]);
   makeTextures();
   initExtraGL();
   if (!pieces.length) buildWorld();
@@ -1051,7 +1155,7 @@ let basis = null;
 function resetGame(){
   Object.assign(player, { x:0, z:0, yaw:0, pitch:0, vx:0, vz:0, step:0 });
   Object.assign(game, { mode:"alive", t:0, idle:0, ax:0, az:0, dizzy:0, storm:0, flash:0,
-    next:TESTE ? 4 : rand(...EVENT_NEXT), black:1, blood:0, dark:0,
+    next:TESTE ? 4 : rand(...EVENT_NEXT), lava:0, air:null, black:1, blood:0, dark:0,
     dust:0, flood:0, hurt:0, shake:0, kick:0, water:0, glow:0, phase:0, bob:0, run:0, nextBolt:5 });
   resetDisasters();
   tornado = null; pulled.clear(); flyers.length = 0;
@@ -1124,11 +1228,17 @@ function interact(cx, cy){
   const free = document.pointerLockElement !== canvas;
   const nx = cx/innerWidth*2-1, ny = 1-cy/innerHeight*2;
   const aimed = test => test(0,0) || (free && test(nx,ny));
-  if (aimed(keyHit)){ key.taken = true; sfx.key(); return; }
+  if (aimed(keyHit)){ key.taken = true; sfx.key(); mpFlag("key", 1); return; }
+  if (aimed(radioHit)){ toggleRadio(); return; }
+  if (aimed(boxHit)){ takeBox(); return; }
   const bunker = bunkerHit(0,0) || (free && bunkerHit(nx,ny));
   if (bunker){ useBunker(bunker); return; }
   const door = swings.find(d => aimed((x,y) => doorHit(x,y,d)));
   if (!door) return;
+  if (door.locked){
+    if (!game.safeKey){ if (!(door.shake > 0)){ door.shake = 0.45; sfx.locked(); } return; }
+    door.locked = false; sfx.unlock();
+  }
   if (door.target > 0){
     // não fecha em cima do jogador
     const dx = delta(player.x - door.x - door.w/2), dz = delta(player.z - door.z - 0.09);
@@ -1180,7 +1290,7 @@ addEventListener("keydown", e => { keys.add(e.code); startAudio(); });
 addEventListener("keyup", e => keys.delete(e.code));
 addEventListener("blur", () => { keys.clear(); touches.clear(); });
 addEventListener("contextmenu", e => e.preventDefault());
-document.addEventListener("touchmove", e => { if (!e.target.closest("#mp")) e.preventDefault(); }, { passive:false });
+document.addEventListener("touchmove", e => e.preventDefault(), { passive:false });
 document.addEventListener("touchend", () => startAudio(), { passive:true });
 
 // mantém a tela do celular ligada (importante ao ficar parado)
@@ -1311,7 +1421,7 @@ function burst(o){
   src.onended = () => { g.disconnect(); if (out !== audio.master) out.disconnect(); };
 }
 function tone(type, f0, f1, dur, gain, delay=0){
-  if (!audio || audio.ctx.state !== "running") return;
+  if (!audio || audio.ctx.state !== "running" || !(gain > 0.001)) return;
   const { ctx } = audio, t = ctx.currentTime + delay;
   const o = ctx.createOscillator(), g = audio.gainNode(0, audio.master);
   o.type = type; o.frequency.setValueAtTime(f0, t); o.frequency.exponentialRampToValueAtTime(f1, t+dur);
@@ -1592,6 +1702,7 @@ function makeFireLoop(ctx, seconds){
 }
 function updateAudio(){
   if (!audio) return;
+  updateExtraAudio();
   const now = audio.ctx.currentTime;
   if (now >= audio.next){
     const gust = Math.random();
@@ -1670,31 +1781,36 @@ function updateTornado(dt){
   const alive = game.mode === "alive";
   if (!tornado) return;
   const T = tornado; T.t += dt;
-  if (T.end === null && T.t > 95 && (alive || game.mode === "dead")) T.end = T.t;
+  const big = bigness(T);
+  if (T.end === null && T.t > (big > 1 ? 130 : 95) && (alive || game.mode === "dead")) T.end = T.t;
   if (T.end === null){
     T.power = smooth((T.t - 9)/11);
   } else {
     T.power = Math.min(T.power, 1 - smooth((T.t - T.end)/9));
   }
   if (T.t > 18 && (alive || game.mode === "dead")){
-    let a = Math.atan2(delta(player.x - T.x), delta(player.z - T.z)) + Math.sin(T.t*0.23 + T.seed)*0.85;
-    if (game.mode === "dead") a += Math.PI;             // vai embora
-    T.x = wrap(T.x + Math.sin(a)*1.9*dt);
-    T.z = wrap(T.z + Math.cos(a)*1.9*dt);
+    const to = Math.atan2(delta(player.x - T.x), delta(player.z - T.z));
+    if (big > 1 && T.dir === undefined && tornadoDist() < 9) T.dir = to;     // o gigante passa direto
+    let a = (T.dir !== undefined ? T.dir : to) + Math.sin(T.t*0.23 + T.seed)*(big > 1 ? 0.25 : 0.85);
+    if (game.mode === "dead" && T.dir === undefined) a += Math.PI;             // vai embora
+    const sp = big > 1 ? 1.45 : 1.9;
+    T.x = wrap(T.x + Math.sin(a)*sp*dt);
+    T.z = wrap(T.z + Math.cos(a)*sp*dt);
   }
   if (T.end !== null && T.t - T.end > 10){
     tornado = null;
-    for (const p of pieces) if (p.state === "fly") dropPiece(p);
+    for (const p of pieces) if (p.state === "fly" && p.vortex === T) dropPiece(p);
     return;
   }
   if (T.power < 0.5) return;
   // arranca capim
   const cx = Math.floor(T.x/CELL), cz = Math.floor(T.z/CELL);
   for (let i=-3;i<=3;i++) for (let j=-3;j<=3;j++){
+    if (T.kind === "fogo") break;
     const tf = tuftAt(cx+i, cz+j);
     if (!tf || pulled.has(tf.key)) continue;
     const dx = delta(tf.x - T.x), dz = delta(tf.z - T.z), r = Math.hypot(dx,dz);
-    if (r < 4.5){
+    if (r < 4.5*big){
       pulled.add(tf.key);
       if (flyers.length < 90) flyers.push({ a:Math.atan2(dz,dx), r, y:0.1, s:tf.s, rise:rand(1.5,5), w:rand(2,4) });
     }
@@ -1702,10 +1818,10 @@ function updateTornado(dt){
   // arranca pedaços da casa e do poço
   T.crash -= dt;
   for (const p of pieces){
-    if (p.fixed || (p.state !== "ok" && p.state !== "down")) continue;
+    if (p.fixed || p.tough || (p.state !== "ok" && p.state !== "down")) continue;
     const dx = delta(p.x - T.x), dz = delta(p.z - T.z), r = Math.hypot(dx,dz);
-    if (r < 4.6 && Math.random() < dt*3.5){
-      p.state = "fly"; p.a = Math.atan2(dz,dx); p.r = r; p.t = 0;
+    if (r < 4.6*big && Math.random() < dt*3.5){
+      p.state = "fly"; p.vortex = T; p.a = Math.atan2(dz,dx); p.r = r; p.t = 0;
       p.rise = rand(1.2,4); p.w = rand(1.4,2.8); p.far = rand(1,3.5);
       p.sx = rand(-3,3); p.sy = rand(-3,3); p.sz = rand(-3,3);
       if (T.crash <= 0){ sfx.crash(p.kind, clamp(1 - tornadoDist()/60, 0.08, 1)); T.crash = 0.12; }
@@ -1720,14 +1836,15 @@ function dropPiece(p){
 function updateDebris(dt){
   for (const p of pieces){
     if (p.state === "fly"){
-      if (!tornado){ dropPiece(p); continue; }
+      const V = p.vortex === twin && twin ? twin : p.vortex === tornado ? tornado : null;
+      if (!V){ dropPiece(p); continue; }
       p.t += dt; p.a += p.w*dt; p.y += p.rise*dt;
-      p.r = lerp(p.r, funnelR(p.y) + p.far, 1 - Math.exp(-dt*1.5));
+      p.r = lerp(p.r, funnelR(p.y)*bigness(V) + p.far, 1 - Math.exp(-dt*1.5));
       const s = sway(p.y);
-      p.x = wrap(tornado.x + s[0] + Math.cos(p.a)*p.r);
-      p.z = wrap(tornado.z + s[1] + Math.sin(p.a)*p.r);
+      p.x = wrap(V.x + s[0] + Math.cos(p.a)*p.r);
+      p.z = wrap(V.z + s[1] + Math.sin(p.a)*p.r);
       p.rx += p.sx*dt; p.ry += p.sy*dt; p.rz += p.sz*dt;
-      if (p.y > 20 || p.t > 11 || tornado.power < 0.4) dropPiece(p);
+      if (p.y > 20 || p.t > 11 || V.power < 0.4) dropPiece(p);
     } else if (p.state === "fall"){
       p.vy -= 9*dt;
       p.x = wrap(p.x + p.vx*dt); p.y += p.vy*dt; p.z = wrap(p.z + p.vz*dt);
@@ -1743,13 +1860,14 @@ function updateDebris(dt){
     f.a += f.w*dt; f.y += f.rise*dt; f.r = lerp(f.r, funnelR(f.y)+0.8, 1 - Math.exp(-dt*2));
     if (f.y > 18 || !tornado) flyers.splice(i,1);
   }
-  // reconstrói cada casa quando a tempestade passou e o jogador está longe dela
-  if (tornado || wave || game.storm > 0 || fire.cells.size || fire.pieces) return;
-  const away = p => Math.hypot(delta(player.x-p.x), delta(player.z-p.z)) > 45;
+  // uma casa destruída fica assim por três minutos; depois se refaz quando você se afasta
+  for (const h of houses) h.wreck = h.pieces.some(p => p.state !== "ok" || p.char > 0) ? h.wreck + dt : 0;
+  if (tornado || wave || fire.pieces) return;
+  const away = p => Math.hypot(delta(player.x-p.x), delta(player.z-p.z)) > 30;
   for (const h of houses){
-    if (!h.pieces.some(p => p.state !== "ok" || p.char > 0)) continue;
-    if (Math.hypot(delta(player.x-h.x), delta(player.z-h.z)) > 70 && h.pieces.every(p => p.state === "ok" || away(p))){
-      h.pieces.forEach(resetPiece); pulled.clear(); h.intact = true;
+    if (h.wreck < REBUILD) continue;
+    if (Math.hypot(delta(player.x-h.x), delta(player.z-h.z)) > 45 && h.pieces.every(p => p.state === "ok" || away(p))){
+      h.pieces.forEach(resetPiece); pulled.clear(); h.intact = true; h.wreck = 0; h.waves = 0;
       for (const d of swings) if (d.piece.house === h) d.angle = d.target = 0;
       if (!key.taken && key.house === h){ key.y = h.keySpot[1]; }
     }
@@ -1807,17 +1925,18 @@ function walk(dt){
 
   const yaw = player.yaw + Math.sin(game.time*0.8)*0.5*dizziness();
   const sin = Math.sin(yaw), cos = Math.cos(yaw);
-  const wading = player.under ? 0 : clamp(game.flood/0.7);
-  const k = 1 - Math.exp(-dt*7), sp = lerp(SPEED, RUN, game.run)*(1 - dizziness()*0.35)*(1 - wading*0.4);
+  const k = 1 - Math.exp(-dt*7), sp = lerp(SPEED, RUN, game.run)*(1 - dizziness()*0.35)*(1 - wading()*0.45)
+    *(1 - clamp((more.cold - 20)/40)*0.3);
   player.vx += ((sin*f + cos*s)*sp - player.vx)*k;
   player.vz += ((cos*f - sin*s)*sp - player.vz)*k;
 
   let px = 0, pz = 0;
-  if (tornado && tornado.power > 0.5 && !player.under){
-    const dx = delta(tornado.x - player.x), dz = delta(tornado.z - player.z), d = Math.hypot(dx,dz) || 1;
+  for (const T of [tornado, twin]){
+    if (!T || T.power <= 0.5 || player.under || inSafe()) continue;
+    const dx = delta(T.x - player.x), dz = delta(T.z - player.z), d = Math.hypot(dx,dz) || 1;
     if (d < 16){
-      const pull = Math.pow(1 - d/16, 1.5)*3.0*tornado.power;
-      px = (dx - dz*0.35)/d*pull; pz = (dz + dx*0.35)/d*pull;
+      const pull = Math.pow(1 - d/16, 1.5)*3.0*T.power;
+      px += (dx - dz*0.35)/d*pull; pz += (dz + dx*0.35)/d*pull;
     }
   }
   player.x = wrap(player.x + (player.vx+px)*dt);
@@ -1830,7 +1949,7 @@ function walk(dt){
     const before = Math.floor(game.phase);
     game.phase += speed*dt/lerp(STEP_LEN, RUN_LEN, game.run);
     if (Math.floor(game.phase) !== before){
-      if (game.flood > 0.08 && !player.under) sfx.splash(); else sfx.step(player.under ? "stone" : isIndoor(player.x, player.z), game.run);
+      if (wading() > 0) sfx.splash(); else sfx.step(player.under ? "stone" : isIndoor(player.x, player.z), game.run);
     }
   }
 }
@@ -1846,9 +1965,10 @@ function update(dt, real){
   updateDebris(dt);
   updateDisasters(dt);
   updateWorld(dt);
+  updateRadio(dt);
 
   if (game.mode === "alive"){
-    walk(dt);
+    if (!game.air) walk(dt);
     game.black = Math.max(0, game.black - dt*0.5);
     // parado por 10 minutos
     if (Math.hypot(delta(player.x-game.ax), delta(player.z-game.az)) > 2){
@@ -1863,24 +1983,25 @@ function update(dt, real){
     const side = Math.sin(game.phase*Math.PI)*lerp(0.022, 0.028, game.run)*game.bob;
     game.floor = lerp(game.floor || 0, floorH(player), 1 - Math.exp(-dt*14));
     cam.x = wrap(player.x + Math.cos(player.yaw)*side); cam.z = wrap(player.z - Math.sin(player.yaw)*side);
-    cam.y = EYE + rise + game.floor;
+    cam.y = EYE + rise + game.floor + (game.air ? Math.max(0, game.air.y) : 0);
     cam.yaw = player.yaw + Math.sin(t*0.53)*0.13*d;
     cam.pitch = player.pitch + Math.sin(t*0.81+1)*0.09*d;
     cam.roll = Math.sin(t*0.67)*0.28*d + Math.sin(game.phase*Math.PI)*0.0035*game.bob;
     game.dark = playerSmoke()*0.5;
     if (tornado && !player.under){
       const dist = tornadoDist();
-      game.dark = clamp(1 - (dist-5)/24)*tornado.power*0.85;
+      const wide = bigness(tornado) > 1;
+      game.dark = clamp(1 - (dist - (wide ? 20 : 5))/24)*tornado.power*(inSafe() ? 0.25 : 0.85);
       const shake = game.dark*0.025;
       cam.yaw += rand(-shake,shake); cam.pitch += rand(-shake,shake);
       cam.y += rand(-shake,shake);
-      if (dist < 4 && tornado.power > 0.6) catchPlayer();
+      if (dist < (wide ? 13 : 4) && tornado.power > 0.6 && !inSafe()) catchPlayer();
     }
     applyHurt(dt);
   } else if (game.mode === "caught"){
     const t = game.t, T = tornado;
     game.orbit += dt*(2.6 + Math.min(2, t*0.15));
-    const h = 1.8 + smooth(t/12)*10, r = funnelR(h) + 3.6, s = sway(h);
+    const h = 1.8 + smooth(t/12)*10, r = funnelR(h)*bigness(T) + 3.6, s = sway(h);
     cam.x = wrap(T.x + s[0] + Math.cos(game.orbit)*r);
     cam.z = wrap(T.z + s[1] + Math.sin(game.orbit)*r);
     cam.y = h;
@@ -1958,7 +2079,7 @@ function catchPlayer(){
   sfx.impact();
 }
 function die(){
-  game.mode = "dead"; game.t = 0; sfx.impact();
+  game.mode = "dead"; game.t = 0; game.air = null; sfx.impact();
   player.x = cam.x; player.z = cam.z; collide(); cam.x = player.x; cam.z = player.z;
   const ground_ = player.under ? floorH(player) : 0;
   player.vx = player.vz = 0;
@@ -1970,7 +2091,9 @@ function die(){
 /* ---------- Desastres ---------- */
 const DUST_FOG = [0.50, 0.37, 0.23];
 const fadeFar = d => clamp((68 - d)/32);      // tudo que é grande e distante some na neblina
-const NAMES = ["chuva","tornado","poeira","terremoto","incendio","meteoros","fumaca","calor","cratera"];
+const NAMES = ["chuva","tornado","poeira","terremoto","incendio","meteoros","fumaca","calor","cratera","enchente","geiser"];
+const SPECIAL_CHANCE = 0.08;                          // excursão militar
+const SNOW_FOG = [0.66, 0.71, 0.78];
 let event = null, wave = null, quake = null, bag = [];
 const bolts = [], flying = [];
 const fire = { cells:new Map(), burnt:new Map(), age:0, wx:0, wz:1, tick:0, near:1e9, bearing:0, pieces:0, paint:0 };
@@ -1984,16 +2107,26 @@ function resetDisasters(){
   burnData.fill(0); burnDirty = true;
 }
 function startEvent(type){
-  event = { type, t:0, dur:0, tsunami:null, rain:null };
+  event = { type, t:0, dur:0, tsunami:null, rain:null, variant:pickVariant(type) };
+  if (type === "poeira") world.snowy = event.variant === "neve";
   if (type === "chuva"){
     event.dur = rand(75,110); event.rain = 0;
     if (Math.random() < 0.3) event.tsunami = rand(30,60);
   } else if (type === "tsunami"){
     event.dur = 60; event.rain = 0; event.tsunami = 6;
   } else if (type === "tornado"){
-    spawnTornado();
+    setupTornado(event.variant);
+  } else if (type === "enchente"){
+    event.dur = rand(80,100); more.flash = { t:0, hold:event.dur };
+    burst({ type:"lowpass", freq:200, to:700, dur:5, gain:0.8, attack:2.5, brown:true });
+  } else if (type === "geiser"){
+    event.dur = rand(45,65); more.geyserNext = 2;
+  } else if (type === "erupcao"){
+    startEruption();
+  } else if (type === "militar"){
+    startExcursion();
   } else if (type === "poeira"){
-    event.dur = rand(55,80); event.angle = rand(0, 6.28); event.aim = 9; event.spawn = 0;
+    event.dur = rand(55,80); event.angle = rand(0, 6.28); event.aim = 9; event.grit = 0;
   } else if (type === "terremoto"){
     quake = { t:0, dur:rand(11,15) }; event.dur = quake.dur;
     if (Math.random() < 0.65) event.tsunami = quake.dur + rand(3,7);
@@ -2003,7 +2136,7 @@ function startEvent(type){
     event.dur = 55;                                      // duração dessa chuva
   } else startWorldEvent(type);
 }
-const raining = () => !!event && event.rain !== null && event.t >= event.rain && event.t < event.rain + event.dur;
+const raining = () => !!event && (chaos.has("chuva") || event.rain !== null && event.t >= event.rain && event.t < event.rain + event.dur);
 function quakePower(){
   return quake ? smooth(quake.t/3)*smooth((quake.dur - quake.t)/3) : 0;
 }
@@ -2012,31 +2145,40 @@ function updateDisasters(dt){
   const alive = game.mode === "alive";
   if (!event){
     // nada começa enquanto o jogador está parado há muito tempo
-    // estes são desastres do dia: nenhum começa à noite ou perto dela
-    const day = game.clock < DAY - 60;
-    if (alive && game.idle < 60 && day) game.next -= dt;
-    if (game.next <= 0 && alive && day && TESTE !== "noite" && TESTE !== "luasangue"){
-      if (!bag.length) bag = [...NAMES].sort(() => Math.random() - 0.5);
-      startEvent(TESTE || bag.pop());
+    // a lua de sangue tem a noite só para ela
+    const free = !world.moon && TESTE_TIPO !== "luasangue";
+    if (alive && game.idle < 60 && free) game.next -= dt;
+    if (game.next <= 0 && alive && free){
+      const draw = () => {
+        if (!bag.length) bag = [...NAMES].sort(() => Math.random() - 0.5);
+        return bag.pop();
+      };
+      let type = TESTE_TIPO && TESTE_TIPO !== "noite" ? TESTE_TIPO : Math.random() < SPECIAL_CHANCE ? "militar" : draw();
+      // o calor depende do sol
+      while (type === "calor" && game.clock > DAY - 60) type = draw();
+      startEvent(type);
     }
   } else {
     event.t += dt;
     if (event.tsunami !== null && event.t >= event.tsunami && alive){ spawnWave(); event.tsunami = null; }
     const busy = worldBusy() || tornado || wave || quake || fire.cells.size || fire.pieces || flying.length || event.tsunami !== null
       || (event.rain !== null && event.t < event.rain + event.dur)
-      || (["poeira","meteoros","calor"].includes(event.type) && event.t < event.dur) || game.dust > 0.02 || game.storm > 0.02;
+      || (["poeira","meteoros","calor","geiser","erupcao","enchente"].includes(event.type) && event.t < event.dur) || game.dust > 0.02 || game.storm > 0.02
+      || variantsBusy() || squad || supply.phase === "chaos";
     if (!busy){ event = null; game.next = TESTE ? 12 : rand(...EVENT_NEXT); }
   }
   // clima
-  const wet = raining() || (tornado && tornado.end === null);
+  const wet = raining() || (tornado && tornado.end === null && tornado.kind !== "fogo") || (twin && twin.end === null);
   game.storm = clamp(game.storm + (wet ? dt/12 : -dt/18));
-  const dusty = event && event.type === "poeira" && event.t < event.dur;
+  const dusty = during("poeira");
   game.dust = clamp(game.dust + (dusty ? dt/8 : -dt/10));
   updateLightning(dt);
   updateDust(dt, dusty);
   updateQuake(dt);
   updateWave(dt);
   updateFire(dt);
+  updateVariants(dt);
+  updateExcursion(dt);
 }
 
 /* --- raios --- */
@@ -2141,10 +2283,12 @@ function updateDust(dt, dusty){
         vx:wx*speed, vz:wz*speed, vy:0, t:0, a:rand(0,6), spin:rand(-12,12),
         size:aimed ? rand(0.3,0.45) : rand(0.12,0.5), tex:Math.random() < 0.5 ? "wood" : "stone", hit:false });
     };
-    event.spawn -= dt;
-    if (event.spawn <= 0){ add(false); event.spawn = 0.22; }
-    event.aim -= dt;
-    if (event.aim <= 0 && game.mode === "alive"){ add(true); event.aim = rand(3.5,7); }
+    if (!snowing()){                                    // na nevasca quem machuca é o frio
+      event.grit -= dt;
+      if (event.grit <= 0){ add(false); event.grit = 0.22; }
+      event.aim -= dt;
+      if (event.aim <= 0 && game.mode === "alive"){ add(true); event.aim = rand(3.5,7); }
+    }
   }
   for (let i=flying.length-1;i>=0;i--){
     const f = flying[i]; f.t += dt; f.a += f.spin*dt;
@@ -2183,25 +2327,25 @@ function drawDust(dt, fogA, fogB){
   const move = moteLast ? [delta(cam.x - moteLast[0]), delta(cam.z - moteLast[1])] : [0,0];
   moteLast = [cam.x, cam.z];
   if (game.dust <= 0.01 || player.under) return;
-  const a = event && event.type === "poeira" ? event.angle : 1;
+  const a = event && event.angle !== undefined ? event.angle : 1, snow = world.snowy;
   const wx = Math.sin(a), wz = Math.cos(a), list = [], grains = [];
   const n = Math.floor(motes.length*game.dust);
   for (let i=0;i<n;i++){
     const m = motes[i];
     m[0] += wx*11*m[3]*dt - move[0]; m[2] += wz*11*m[3]*dt - move[1];
-    m[1] += Math.sin(game.time*3 + i)*dt*0.8;
+    m[1] += Math.sin(game.time*3 + i)*dt*0.8 - (snow ? dt*1.3 : 0);
     m[0] = ((m[0]+11)%22+22)%22 - 11; m[2] = ((m[2]+11)%22+22)%22 - 11; m[1] = ((m[1]%6)+6)%6;
     if (isIndoor(cam.x+m[0], cam.z+m[2]) && m[1] < 3.6) continue;
-    if (i%5) list.push(m[0],m[1],m[2], 0,0,1, m[0]-wx*0.4*m[3],m[1]+0.02,m[2]-wz*0.4*m[3], 0,0,1);
-    else card(grains, m[0],m[1],m[2], 0.07,0.07, i, 1);
+    if (snow ? i%3 === 0 : i%5) list.push(m[0],m[1],m[2], 0,0,1, m[0]-wx*0.4*m[3],m[1]+(snow ? 0.12 : 0.02),m[2]-wz*0.4*m[3], 0,0,1);
+    else card(grains, m[0],m[1],m[2], snow ? 0.05*m[3] : 0.07, snow ? 0.05*m[3] : 0.07, i, 1);
   }
   gl.uniform3f(u.uPos, 0,0,0);
   gl.uniform3f(u.uFogRange, 3, 18, 0.7);
-  gl.uniform3f(u.uTint, 0.78, 0.6, 0.38);
+  gl.uniform3fv(u.uTint, snow ? [0.9,0.95,1.0] : [0.78, 0.6, 0.38]);
   gl.uniform1f(u.uAlpha, 0.8);
   drawDynamic(list, "white", gl.LINES);
-  gl.uniform3f(u.uTint, 1.2, 1.05, 0.9);
-  drawDynamic(grains, "dirt");
+  if (snow) gl.uniform3f(u.uTint, 1.25,1.3,1.4); else gl.uniform3f(u.uTint, 1.2, 1.05, 0.9);
+  drawDynamic(grains, snow ? "white" : "dirt");
   gl.uniform3f(u.uTint, 1,1,1); gl.uniform1f(u.uAlpha, 1);
   gl.uniform3f(u.uFogRange, fogA, fogB, 1);
 }
@@ -2217,7 +2361,7 @@ function updateQuake(dt){
   }
   // a chaminé e pedras do poço podem cair
   if (q > 0.7 && Math.random() < dt*0.25){
-    const loose = pieces.filter(p => !p.fixed && p.state === "ok" && p.kind === "stone");
+    const loose = pieces.filter(p => !p.fixed && !p.tough && p.state === "ok" && p.kind === "stone");
     if (loose.length){
       const p = loose[Math.floor(Math.random()*loose.length)];
       knock(p, rand(0,6.28), rand(0.5,1.5));
@@ -2236,7 +2380,7 @@ function spawnWave(){
   if (wave) return;
   const a = player.yaw + rand(-0.4,0.4), d = 112;
   wave = { x:wrap(player.x + Math.sin(a)*d), z:wrap(player.z + Math.cos(a)*d),
-    dx:-Math.sin(a), dz:-Math.cos(a), t:0, hit:false, passed:new Set(), shelter:null };
+    dx:-Math.sin(a), dz:-Math.cos(a), t:0, hit:false, passed:new Set(), shelter:null, lava:pickVariant("tsunami") === "lava" };
 }
 // distância até a frente da onda; positiva enquanto ela não chegou
 function waveDist(x=player.x, z=player.z){
@@ -2252,12 +2396,14 @@ function updateWave(dt){
   const d = waveDist();
   if (d < 12 && d > 0) game.shake = Math.max(game.shake, (1 - d/12)*0.5);
   if (d <= 0.6 && !wave.hit){
-    wave.hit = true; game.flood = 0.7;
-    if (game.mode === "alive" && player.under && sealed(player.under)){
+    wave.hit = true; game.flood = wave.lava ? 0 : 0.7;
+    const fort = inSafe(), holds = fort && fort.waves + (wave.passed.has(fort) ? 0 : 1) <= 2;
+    if (game.mode === "alive" && (holds || player.under && sealed(player.under))){
       game.shake = 0.9; sfx.impact();                 // no bunker fechado a água passa por cima
     } else if (game.mode === "alive"){
       wave.shelter = player.under ? null : isIndoor(player.x, player.z);
-      const survived = !!wave.shelter && Math.random() < 0.2;
+      const survived = !wave.lava && !!wave.shelter && !wave.shelter.safe && Math.random() < 0.2;
+      game.lava = wave.lava ? 1 : 0;
       sfx.impact(); sfx.crash("wood", 1);
       player.vx = player.vz = 0; touches.clear(); keys.clear();
       game.t = 0; game.water = 1; game.shake = 0;
@@ -2269,11 +2415,26 @@ function updateWave(dt){
     if (wave.passed.has(h) || waveDist(h.x, h.z) > 0 || waveDist(h.x, h.z) < -20) continue;
     wave.passed.add(h);
     const keep = game.mode === "swept" && h === wave.shelter;
+    // a casa anti-desastres aguenta duas ondas; a terceira derruba
+    if (h.safe){
+      if (++h.waves < 3){ sfx.clang(clamp(1 - distTo(h.x,h.z)/40), panTo(h.x,h.z)); continue; }
+      for (const p of h.pieces) if (!p.fixed && p.state === "ok") knock(p, Math.atan2(wave.dz, wave.dx) + rand(-0.4,0.4), rand(3,8));
+      h.door.locked = false; continue;
+    }
+    if (wave.lava) for (const p of h.pieces) if (p.flammable && !p.fire && p.state === "ok"){ catchFire(p); fire.pieces++; fire.age = 0; }
     for (const p of h.pieces){
       if (p.fixed || p.state !== "ok" || (keep && p.wall)) continue;   // paredes que protegeram você
       if (Math.random() < (keep ? 0.3 : 0.55))
         knock(p, Math.atan2(wave.dz, wave.dx) + rand(-0.4,0.4), rand(3,8));
     }
+  }
+  if (wave.lava){                                       // tudo por onde passa vira carvão
+    const along = delta(player.x - wave.x)*-wave.dz + delta(player.z - wave.z)*wave.dx;
+    for (let s=-40;s<=40;s+=2){
+      const x = wrap(wave.x - wave.dz*(along+s) + wave.dx), z = wrap(wave.z + wave.dx*(along+s) + wave.dz);
+      if (!blocked(x,z)) fire.burnt.set(cellKey(Math.floor(x/2), Math.floor(z/2)), { x, z, t:REGROW, amount:1 });
+    }
+    if (d < 25 && d > -10) game.glow = Math.max(game.glow, 1 - Math.abs(d)/25);
   }
   if (d < -50){ wave = null; }
 }
@@ -2288,6 +2449,7 @@ function drawWave(light){
   const along = delta(cam.x - wave.x)*px + delta(cam.z - wave.z)*pz;
   const STEP = 3, N = 30, t = game.time;
   const sea = [], foam = [];
+  const forts = houses.filter(h => h.safe && h.intact);   // a água passa em volta da casa anti-desastres
   const vert = (i, k, foamy) => {
     const s = i*STEP, w = s + Math.round(along/STEP)*STEP;
     const [b, h] = prof[k];
@@ -2300,6 +2462,7 @@ function drawWave(light){
   for (let i=-N;i<N;i++) for (let k=0;k<prof.length-1;k++){
     const foamy = k >= 4 && k <= 6, list = foamy ? foam : sea;
     const a=vert(i,k,foamy), b=vert(i+1,k,foamy), c=vert(i+1,k+1,foamy), d=vert(i,k+1,foamy);
+    if (forts.some(h => [a,b,c,d].some(v => v[1] < 3.2 && inside(h, cam.x+v[0], cam.z+v[2], 0.4)))) continue;
     list.push(...a,...b,...c, ...a,...c,...d);
   }
   // espuma na base
@@ -2312,28 +2475,36 @@ function drawWave(light){
       return v;
     };
     const a=f(i,1.8,false), b=f(i+1,1.8,false), c=f(i+1,0,true), d=f(i,0,true);
-    foam.push(...a,...b,...c, ...a,...c,...d);
+    if (!forts.some(h => inside(h, cam.x+a[0], cam.z+a[2], 1))) foam.push(...a,...b,...c, ...a,...c,...d);
   }
   gl.uniform3f(u.uPos, 0,0,0);
   gl.uniform3f(u.uFogRange, 22, 100, 0.88);
   gl.uniform1f(u.uAlpha, vis);
-  gl.uniform1f(u.uLight, Math.max(light, 0.8));
-  drawDynamic(sea, "sea");
-  drawDynamic(foam, "foam");
+  gl.uniform1f(u.uLight, wave.lava ? 1.15 : Math.max(light, 0.8));
+  drawDynamic(sea, wave.lava ? "lava" : "sea");
+  if (wave.lava){ gl.uniform3f(u.uTint, 1.25,1.1,0.7); drawDynamic(foam, "lava"); gl.uniform3f(u.uTint, 1,1,1); }
+  else drawDynamic(foam, "foam");
   gl.uniform1f(u.uLight, light); gl.uniform1f(u.uAlpha, 1);
 }
 function drawFlood(fogA, fogB){
-  if (game.flood <= 0.015 || (player.under && sealed(player.under))) return;
+  if (game.flood <= 0.015 || player.under) return;
   const u = mesh.u, list = [], S = 4, N = 11, t = game.time;
   const cx = Math.floor(cam.x/S)*S, cz = Math.floor(cam.z/S)*S;
   const ahead = wave && !wave.hit;
+  const dry = houses.filter(h => game.flood - h.water > 0.06);
   const v = (x,z) => [delta(x - cam.x), game.flood + Math.sin(x*1.57 + t*1.8)*Math.cos(z*1.57 + t*1.3)*0.025*Math.min(1, game.flood*3),
     delta(z - cam.z), x*0.25 + t*0.04, z*0.25 + Math.sin(t*0.3)*0.2, 0.9];
   for (let i=-N;i<=N;i++) for (let j=-N;j<=N;j++){
     const x = cx+i*S, z = cz+j*S;
     if (ahead && waveDist(wrap(x+S/2), wrap(z+S/2)) > 0) continue;
-    const a=v(x,z), b=v(x+S,z), c=v(x+S,z+S), d=v(x,z+S);
-    list.push(...a,...b,...c, ...a,...c,...d);
+    const add = (x0,z0,s) => { const a=v(x0,z0), b=v(x0+s,z0), c=v(x0+s,z0+s), d=v(x0,z0+s); list.push(...a,...b,...c, ...a,...c,...d); };
+    // casas fechadas ficam secas: perto delas a superfície é picada em pedaços menores
+    const near_ = dry.filter(h => Math.abs(delta(x+S/2-h.x)) < h.hw+S/2 && Math.abs(delta(z+S/2-h.z)) < h.hd+S/2);
+    if (!near_.length) add(x,z,S);
+    else for (let p=0;p<10;p++) for (let q=0;q<10;q++){
+      const x0 = x+p*0.4, z0 = z+q*0.4;
+      if (!near_.some(h => inside(h, x0+0.2, z0+0.2, 0.05))) add(x0,z0,0.4);
+    }
   }
   gl.uniform3f(u.uPos, 0,0,0);
   gl.uniform3f(u.uFogRange, fogA, fogB, 1);
@@ -2632,6 +2803,15 @@ function buildBunker(bx, bz){
     quad(c, [x0,y0,z0],[bx-0.65,y0,z0],[bx-0.65,y1,z0],[x0,y1,z0], 0.62);
     quad(c, [bx+0.65,y0,z0],[x1,y0,z0],[x1,y1,z0],[bx+0.65,y1,z0], 0.62);
     quad(c, [bx-0.65,y1-0.05,z0],[bx+0.65,y1-0.05,z0],[bx+0.65,0.42,z0],[bx-0.65,0.42,z0], 0.55);
+    // prolongamentos escondidos acima e abaixo: cobrem as frestas onde as quinas se encontram
+    for (const [ya,yb] of [[y1,y1+0.35],[y0-0.35,y0]]){
+      quad(c, [x0,ya,z0],[x0,ya,z1],[x0,yb,z1],[x0,yb,z0], 0.68);
+      quad(c, [x1,ya,z0],[x1,ya,z1],[x1,yb,z1],[x1,yb,z0], 0.56);
+      quad(c, [x0,ya,z1],[x1,ya,z1],[x1,yb,z1],[x0,yb,z1], 0.8);
+      quad(c, [x0,ya,z0],[bx-0.65,ya,z0],[bx-0.65,yb,z0],[x0,yb,z0], 0.62);
+      quad(c, [bx+0.65,ya,z0],[x1,ya,z0],[x1,yb,z0],[bx+0.65,yb,z0], 0.62);
+    }
+    quad(c, [x0-0.2,y1+0.0,z0],[x1+0.2,y1+0.0,z0],[x1+0.2,y1,z1+0.2],[x0-0.2,y1,z1+0.2], 0.45);
     box(g("iron"), bx-0.04,y1-0.25,z0+2.55, bx+0.04,y1,z0+2.63);
   }, {}, {inside:true});
   // objetos: coordenadas relativas ao centro da sala e ao chão
@@ -2729,6 +2909,7 @@ function useBunker(b){
   }
   b.phase = b.phase === "closed" ? "unwind" : "closing";
   b.t = 0; b.click = 0;
+  mpBunker(b);
 }
 function updateBunkers(dt){
   for (const b of bunkers){
@@ -2856,7 +3037,9 @@ const extra = {};
 function resetWorld(){
   Object.assign(world, { meteors:[], piles:[], puffs:[], red:0, ash:null, ashSky:0, outSmoke:0, breath:0, cough:0,
     clear:0, crack:0, sun:0, heatDizzy:0, holes:[], tremor:null, moon:null, moonLevel:0, creatures:[], night:false, chirp:2 });
-  game.clock = TESTE === "noite" || TESTE === "luasangue" ? DAY - 8 : 30;
+  game.clock = TESTE_TIPO === "noite" || TESTE_TIPO === "luasangue" ? DAY - 8 : 30;
+  resetVariants(); resetRadio(); squad = null; game.lava = 0; world.snowy = false;
+  houses.forEach(h => { if (h.safe) h.door.locked = true; });
   player.under = null; player.inRoom = false;
   bunkers.forEach(b => Object.assign(b, { angle:0, spin:0, phase:"closed", t:0, shake:0, unlocked:false, smoke:0 }));
   houses.forEach(h => { h.smoke = 0; h.bash = 0; }); yards.forEach(y => y.bash = 0); swings.forEach(d => d.shake = 0);
@@ -2872,7 +3055,7 @@ function updateWorld(dt){
     world.night = isNight();
     if (world.night){
       endDayEvents();
-      if (TESTE === "luasangue" || (MP.on ? mpDayRand() : Math.random()) < 0.55) world.moon = { wait:TESTE ? 6 : 25, t:0, on:false };
+      if (TESTE_TIPO === "luasangue" || (MP.on ? mpDayRand() : Math.random()) < 0.55) world.moon = { wait:TESTE ? 6 : 25, t:0, on:false, variant:MP.on ? mpSeeded(MP.seed + mpDayIdx() + 99991, () => pickVariant("lua")) : pickVariant("lua") };
     } else { world.moon = null; game.next = rand(60,110); }
   }
   updateMeteors(dt);
@@ -2887,14 +3070,11 @@ function updateWorld(dt){
     for (let i=0;i<3;i++) burst({ freq:f, q:35, dur:0.045, gain:0.09, delay:i*0.07, pan });
   }
 }
-// quando anoitece, o que é do dia vai embora
+// quando anoitece só vai embora o que depende do sol
 function endDayEvents(){
-  if (!event) return;
-  event.dur = Math.min(event.dur, event.t); event.rain = null; event.tsunami = null;
-  if (tornado && tornado.end === null) tornado.end = tornado.t;
-  quake = null;
+  if (event && event.type === "calor") event.dur = Math.min(event.dur, event.t);
 }
-const during = type => !!event && event.type === type && event.t < event.dur;
+const during = type => !!event && (chaos.has(type) || event.type === type && event.t < event.dur);
 const worldBusy = () => world.meteors.length || world.ash || world.tremor || world.ashSky > 0.02 || world.red > 0.02
   || world.clear > 0.02 || world.outSmoke > 0.02;
 function startWorldEvent(type){
@@ -2923,8 +3103,7 @@ function spawnMeteor(){
   world.meteors.push({ x:wrap(x - Math.sin(a)*side*T), z:wrap(z - Math.cos(a)*side*T), y:-vy*T,
     vx:Math.sin(a)*side, vz:Math.cos(a)*side, vy, size:rand(0.4,0.85), spin:rand(0,6), t:0 });
   const v = clamp(1 - Math.hypot(delta(x-player.x), delta(z-player.z))/55, 0.1, 1);
-  tone("sawtooth", rand(1300,1900), 210, T, 0.035*v);
-  burst({ freq:2200, to:260, q:2.5, dur:T, gain:0.22*v, attack:T*0.8 });
+  if (audio && audio.whoosh) playBuffer(audio.whoosh, 0.75*v, rand(0.97,1.03), panTo(x,z));
 }
 function updateMeteors(dt){
   const active = during("meteoros");
@@ -2935,27 +3114,27 @@ function updateMeteors(dt){
     m.x = wrap(m.x + m.vx*dt); m.z = wrap(m.z + m.vz*dt); m.y += m.vy*dt;
     const roof = houses.find(h => h.intact && Math.abs(delta(m.x-h.x)) < h.hw+0.2 && Math.abs(delta(m.z-h.z)) < h.hd+0.2
       && m.y < 2.5 + h.hd*0.66*clamp(1 - Math.abs(delta(m.z-h.z))/h.hd));
-    if (roof || m.y <= 0.25){ world.meteors.splice(i,1); impactMeteor(m, roof); }
+    const concrete = bunkers.some(b => { const dz = delta(m.z-b.z); return Math.abs(delta(m.x-b.x)) < 1.5 && dz > -0.3 && dz < STAIR_END && m.y < 2.4; });
+    if (roof || concrete || m.y <= 0.25){ world.meteors.splice(i,1); impactMeteor(m, roof); }
   }
   for (let i=world.puffs.length-1;i>=0;i--) if ((world.puffs[i].t += dt) > world.puffs[i].life) world.puffs.splice(i,1);
   for (let i=world.piles.length-1;i>=0;i--) if ((world.piles[i].t -= dt) <= 0) world.piles.splice(i,1);
 }
 function impactMeteor(m, roof){
   const d = Math.hypot(delta(m.x-player.x), delta(m.z-player.z)), v = clamp(1 - d/60, 0.08, 1);
-  tone("sine", 90, 28, 0.8, 0.9*v*v + 0.05);
-  burst({ type:"lowpass", freq:900, to:60, dur:1.4, gain:1.0*v, brown:true });
-  burst({ freq:rand(1200,2400), q:1, dur:0.18, gain:0.35*v*v });
+  if (audio && audio.boom) playBuffer(audio.boom[Math.floor(Math.random()*2)], v*v*0.85 + v*0.15, rand(0.85,1.15), panTo(m.x,m.z), d/340);
   game.shake = Math.max(game.shake, clamp(1 - d/22)*0.9);
-  const y = roof ? m.y : 0.3;
+  const y = roof ? m.y : Math.max(0.3, m.y);
   world.puffs.push({ x:m.x, y, z:m.z, t:0, life:2.6, size:m.size });
-  if (!roof){
+  if (roof && roof.safe) sfx.clang(v, panTo(m.x,m.z));
+  else if (!roof && !overBunker(m.x, m.z)){
     world.piles.push({ x:m.x, z:m.z, t:150, s:m.size*1.5, turn:rand(0,6) });
     fire.burnt.set(cellKey(Math.floor(m.x/2), Math.floor(m.z/2)), { x:m.x, z:m.z, t:90, amount:0.75 });
-  } else sfx.crash("wood", v);
+  } else if (roof) sfx.crash("wood", v);
   // destrói o que estiver perto
   let hit = false;
   for (const p of pieces){
-    if (p.fixed || (p.state !== "ok" && p.state !== "down" && p.state !== "burnt")) continue;
+    if (p.fixed || p.tough || (p.state !== "ok" && p.state !== "down" && p.state !== "burnt")) continue;
     const flat = boxDist(p, m.x, m.z);
     if (flat > 1.5 + m.size || Math.abs(p.y - y) > 2.6) continue;
     knock(p, Math.atan2(delta(p.z-m.z), delta(p.x-m.x)) + rand(-0.4,0.4), rand(2,7));
@@ -2969,6 +3148,7 @@ function impactMeteor(m, roof){
   }
   if (game.mode !== "alive" || player.under) return;
   const home = isIndoor(player.x, player.z);
+  if (home && home.safe) return;
   if (d < 0.7 + m.size*0.7 && (!home || roof === home)){ sfx.hit(); damage(1); }
   else if (d < 3.2 && (!home || roof === home)){ sfx.hit(); damage(0.3*(1 - d/5)); }
 }
@@ -2994,7 +3174,11 @@ function updateSmoke(dt){
       A.arrived += dt; A.x = wrap(A.x + A.dx*sp*dt); A.z = wrap(A.z + A.dz*sp*dt);
     }
     thick = A.arrived > 0 && A.arrived < A.hold && during("fumaca");
-    if (A.arrived >= A.hold || !during("fumaca")){ world.ash = null; if (event) event.dur = Math.min(event.dur, event.t); }
+    if (A.arrived >= A.hold || !during("fumaca")){
+      world.ash = null;
+      if (during("fumaca") && event.type === "fumaca"){ event.type = "erupcao"; event.t = 0; startEruption(); }
+      else if (event && event.type === "fumaca") event.dur = Math.min(event.dur, event.t);
+    }
   }
   world.ashSky = clamp(world.ashSky + (world.ash ? dt/12 : -dt/14));
   world.outSmoke = clamp(world.outSmoke + (thick ? dt/2.5 : -dt/11));
@@ -3093,7 +3277,7 @@ function updateMoon(dt){
       for (let i=0;i<4;i++){
         const a = player.yaw + i*1.57 + rand(-0.5,0.5), d = rand(36,52);
         world.creatures.push({ x:wrap(player.x + Math.sin(a)*d), z:wrap(player.z + Math.cos(a)*d), yaw:a+Math.PI,
-          phase:rand(0,6), slot:i, under:null, inRoom:false, anim:"run", hit:0, growl:rand(2,8), speed:rand(3.35,3.75), flee:false });
+          phase:rand(0,6), slot:i, under:null, inRoom:false, anim:"run", hit:0, growl:rand(2,8), speed:rand(3.35,3.75), flee:false, smile:M.variant === "sorridente" });
       }
     }
   }
@@ -3109,9 +3293,9 @@ function updateMoon(dt){
   for (const h of [...houses, ...yards]){
     if (!bashed.has(h)) continue;
     h.bash += dt;
-    if (h.bash >= 10 && h.door.piece.state === "ok"){          // arrombou
+    if (h.bash >= (h.door.iron ? 45 : 10) && h.door.piece.state === "ok"){          // arrombou
       knock(h.door.piece, 1.57 + rand(-0.3,0.3), rand(2.5,4));
-      h.bash = 0; sfx.crash("wood", near(h)); sfx.impact();
+      h.bash = 0; h.door.locked = false; sfx.crash("wood", near(h)); sfx.impact();
     }
   }
 }
@@ -3141,17 +3325,17 @@ function crossYard(c, target){
   return null;
 }
 // para onde correr; devolve também o que precisa ser arrombado
-function creatureGoal(c){
+function creatureGoal(c, who=player){
   const at = (x,z,extra) => ({ x, z, ...extra });
   if (!c.under && !houseAt(c.x,c.z)){
-    const way = crossYard(c, player.under || player);
+    const way = crossYard(c, who.under || who);
     if (way) return way;
   }
-  if (player.under){
-    const b = player.under;
+  if (who.under){
+    const b = who.under;
     if (c.under === b){
-      if (player.inRoom && !c.inRoom) return at(b.x, b.z+STAIR_END+0.7);
-      return at(player.x, player.z, { prey:true });
+      if (who.inRoom && !c.inRoom) return at(b.x, b.z+STAIR_END+0.7);
+      return at(who.x, who.z, { prey:true });
     }
     const dz = delta(c.z - b.z), dx = delta(c.x - b.x);
     if (b.angle > 1.2 && Math.abs(dx) < 0.6 && dz > -2.6 && dz < 1.2) return at(b.x, b.z+0.9);
@@ -3162,7 +3346,7 @@ function creatureGoal(c){
     return at(b.x, b.z-1.2, b.angle > 1.2 ? {} : { bash:b });
   }
   if (c.under) return at(c.under.x, c.under.z - (c.inRoom ? -3.6 : 1));
-  const ph = houseAt(player.x, player.z), ch = houseAt(c.x, c.z);
+  const ph = houseAt(who.x, who.z), ch = houseAt(c.x, c.z);
   if (ph !== ch){
     const h = ch || ph, d = h.door, open = d.piece.state !== "ok" || d.angle > 1.1;
     const out = at(d.x+0.55, d.z-1.15), inn = at(d.x+0.55, d.z+0.85);
@@ -3179,18 +3363,18 @@ function creatureGoal(c){
   const parts = ph ? ph.plan.partitions || (ph.plan.partition ? [ph.plan.partition] : []) : [];
   const between = parts.filter(P => {
     const ax = P.axis === "x", wall = (ax ? ph.x : ph.z) + P.at + 0.07;
-    return delta((ax ? c.x : c.z) - wall)*delta((ax ? player.x : player.z) - wall) < 0;
+    return delta((ax ? c.x : c.z) - wall)*delta((ax ? who.x : who.z) - wall) < 0;
   }).sort((a,b) => Math.abs(delta((a.axis === "x" ? c.x - ph.x : c.z - ph.z) - a.at))
     - Math.abs(delta((b.axis === "x" ? c.x - ph.x : c.z - ph.z) - b.at)));
   if (between.length){
     const P = between[0], ax = P.axis === "x";
     const wall = (ax ? ph.x : ph.z) + P.at + 0.07, gap = (P.gap[0]+P.gap[1])/2 + (ax ? ph.z : ph.x);
     const side = e => delta((ax ? e.x : e.z) - wall);
-    const s = Math.sign(side(player)), aligned = Math.abs(delta((ax ? c.z : c.x) - gap)) < 0.25;
+    const s = Math.sign(side(who)), aligned = Math.abs(delta((ax ? c.z : c.x) - gap)) < 0.25;
     const along = wall + (aligned ? s*0.8 : -s*0.6);
     return ax ? at(along, gap) : at(gap, along);
   }
-  return ph ? at(player.x, player.z, { prey:true }) : { ...around(c, player, null), prey:true };
+  return ph ? at(who.x, who.z, { prey:true }) : { ...around(c, who, null), prey:true };
 }
 // contorna casas que estejam no caminho
 function around(c, goal){
@@ -3338,7 +3522,7 @@ function drawCreatures(light){
     if (player.under && !c.under && sealed(player.under)) continue;   // a porta de ferro esconde tudo
     // de dentro da casa fechada não dá para ver quem está do lado de fora
     const ph = !player.under && houseAt(player.x, player.z);
-    if (ph && ph.intact && ph.door.piece.state === "ok" && ph.door.angle < 0.1 && houseAt(c.x,c.z) !== ph) continue;
+    if (ph && !ph.safe && ph.intact && ph.door.piece.state === "ok" && ph.door.angle < 0.1 && houseAt(c.x,c.z) !== ph) continue;
     if (game.mode === "mauled" && (c === game.mauler || x*x + z*z < 1.4*1.4)) continue;   // quem pegou é desenhado no susto
     const t = Math.floor(c.phase*3.2)/3.2;                  // animação em poucos quadros, como no PS1
     const run = c.anim === "run", bash = c.anim === "bash";
@@ -3363,7 +3547,9 @@ function drawCreatures(light){
     draw(M.torso, TR, TP);
     const twitch = Math.sin(Math.floor(game.time*7 + c.speed*20)*91.7);
     const [HR, HP] = child(TR, TP, [0,0.82,0.02], Math.abs(twitch) > 0.86 ? twitch*0.6 : 0, -lean*0.75, Math.abs(twitch) > 0.93 ? 0.5 : 0);
-    draw(M.head, HR, HP);
+    if (c.smile){
+      gl.uniform1f(u.uLight, 1.15); draw(extra.moonHead, HR, HP, "moonface"); gl.uniform1f(u.uLight, Math.max(light, 0.62));
+    } else draw(M.head, HR, HP);
     for (const s of [-1,1]){
       const w = t + (s > 0 ? Math.PI : 0);
       const arm = run ? -0.25 + Math.sin(w)*1.15 : bash ? -2.0 + Math.sin(w)*0.8 : -0.1;
@@ -3377,6 +3563,7 @@ function drawCreatures(light){
       const [SR, SP] = child(LR, LP, [0,-0.58,0], 0, run ? 0.25 + Math.max(0, Math.cos(w))*1.45 : 0.3);
       draw(M.shin, SR, SP);
     }
+    if (c.smile) continue;
     gl.uniform1f(u.uLight, 1);
     gl.uniform3f(u.uFogRange, 20, 40, 0.5);
     gl.uniform3f(u.uTint, 1, 0.82, 0.6);
@@ -3415,7 +3602,7 @@ function drawCensor(){
   gl.colorMask(false, false, false, true);        // zera as marcas do quadro anterior
   gl.clearColor(0,0,0,1); gl.clear(gl.COLOR_BUFFER_BIT);
   gl.colorMask(true, true, true, true);
-  for (const p of world.censor || []) censorStrip(p);
+  for (const c of world.censor || []) c.p ? censorStrip(c.p, c.w, c.h) : censorStrip(c);
 }
 
 /* --- o susto quando um magrelo pega você --- */
@@ -3459,6 +3646,11 @@ function drawScare(){
     const FR = mul(AR, mul(rollZ(-s*0.25), rotation(0, -1.0 + jig(s+8.1)*0.25, 0)));
     draw(M.fore, FR, move(AP, AR, [0,-0.55,0]));
   }
+  if (game.mauler.smile){
+    const big = mul(HR, new Float32Array([1.15,0,0, 0,1.15 + open*0.15,0, 0,0,1]));
+    gl.uniform3f(u.uTint, 1,1,1); draw(extra.moonHead, big, HP, "moonface");
+    plain(); return;
+  }
   draw(M.head, HR, HP);
   // a boca se abre muito além do que deveria
   const stretch = mul(HR, new Float32Array([1,0,0, 0,0.25 + open,0, 0,0,1]));
@@ -3474,6 +3666,20 @@ function drawScare(){
   gl.uniform3f(u.uTint, 1,1,1); gl.uniform1f(u.uLight, 1);
 }
 
+// cabeça redonda com o rosto sorridente na frente
+function moonHeadModel(){
+  const v = [], N = 12, R = 0.25, cy = 0.17;
+  const P = (i, z, k=1) => { const a = i/N*6.2832; return [Math.sin(a)*R*k, cy + Math.cos(a)*R*k, z]; };
+  const uv = p => [0.5 + p[0]/(R*2), 0.5 + (p[1]-cy)/(R*2)];
+  const tri = (list, sh) => { for (const p of list) v.push(...p, ...uv(p), sh); };
+  for (let i=0;i<N;i++){
+    tri([[0,cy,0.15], P(i,0.1), P(i+1,0.1)], 1.1);
+    tri([[0,cy,-0.1], P(i+1,-0.06), P(i,-0.06)], 0.4);
+    for (const q of [[P(i,0.1),P(i+1,0.1),P(i+1,-0.06)],[P(i,0.1),P(i+1,-0.06),P(i,-0.06)]])
+      for (const p of q) v.push(...p, 0.5, 0.93, 0.7);
+  }
+  return v;
+}
 function rockModel(){
   const v = [], r = rng(8181), N = 7, ring = [-0.55, 0, 0.55].map(lat => Array.from({length:N}, (_,i) => {
     const a = i/N*Math.PI*2 + lat, k = 0.75 + r()*0.5, c = Math.cos(lat*1.3)*k;
@@ -3513,6 +3719,49 @@ function extraTextures(){
     const k = 0.55 + n((x*2)%32,(y*2)%32)*0.8 + r()*0.1;
     return [...tint([60,54,50], k), d < 13.5 ? 255 : 0];
   }));
+  textures.armor = texture(paint(32, (x,y,r) => {
+    let k = 0.82 + n(x,y)*0.22 + r()*0.12;
+    if (x%16 === 0) k *= 0.55;
+    if (x%16 === 1) k *= 1.25;
+    if ((x%16 === 3 || x%16 === 13) && y%8 === 4) return tint([150,170,128], k);
+    return m(x,(y*2)%32) > 0.76 ? tint([92,74,42], k) : tint([72,108,66], k);
+  }));
+  textures.safedoor = texture(paint(32, (x,y,r) => {
+    let k = 0.78 + r()*0.18 + n((x*3)%32, y>>2)*0.28;
+    if (x<2 || x>29 || y<2 || y>29) k *= 0.6;
+    if (x > 9 && x < 22 && y > 22 && y < 26) return x%3 ? [14,16,18] : [96,98,102];
+    if ((y === 7 || y === 17) ) k *= 0.5;
+    if ((y === 4 || y === 14 || y === 20) && x%6 === 3) return [196,198,200];
+    return tint([128,134,140], k);
+  }));
+  textures.beige = texture(paint(16, (x,y,r) => tint([190,178,146], 0.85 + r()*0.22)));
+  textures.enamel = texture(paint(16, (x,y,r) => tint([208,212,206], 0.88 + r()*0.18)));
+  textures.screen = texture(paint(32, (x,y,r) => {
+    if (x<2 || x>29 || y<2 || y>29) return [40,36,30];
+    const line = (y%5 === 2) && x > 4 && x < 8 + ((y*7)%20) && r() > 0.25;
+    return line ? [90,255,120] : tint([10,48,22], 0.85 + r()*0.2 + (y%2)*0.15);
+  }));
+  textures.keys = texture(paint(32, (x,y,r) => tint(x%4 === 0 || y%8 < 2 ? [92,86,72] : [214,204,172], 0.85 + r()*0.2)));
+  textures.clockface = texture(paint(16, (x,y,r) => tint([226,218,190], 0.9 + r()*0.14)));
+  textures.lava = texture(paint(32, (x,y,r) => {
+    const v = n(x,y)*0.65 + m(x,y)*0.35;
+    if (v > 0.62) return tint([70,26,12], 0.7 + r()*0.5);
+    return v < 0.36 ? tint([255,222,80], 0.9+r()*0.2) : tint([240,96,16], 0.8 + r()*0.3);
+  }));
+  textures.moonface = texture(paint(64, (x,y,r) => {
+    const px = (x - 31.5)/31.5, py = (y - 31.5)/31.5;
+    const k = 0.86 + r()*0.12 + n(x%32,y%32)*0.18;
+    for (const s of [-1,1]){
+      const e = Math.hypot((px - s*0.37)/0.2, (py - 0.3)/0.13);
+      if (e < 1) return e < 0.35 ? [250,250,235] : [8,6,6];
+    }
+    const top = -0.12 + px*px*0.42 - 0.04, low = -0.72 + px*px*1.15;
+    if (Math.abs(px) < 0.82 && py < top && py > low){
+      const tooth = (Math.floor((px + 1)*11)%2 === 0), deep = Math.min(top - py, py - low);
+      return deep < 0.13 && tooth || deep < 0.05 ? [226,218,180] : [12,4,4];
+    }
+    return tint([232,220,158], k*(1 - 0.25*(px*px + py*py)));
+  }));
   // rachaduras de seca: bordas entre placas irregulares
   const S = 128, r = rng(2024), pts = [];
   for (let j=0;j<6;j++) for (let i=0;i<6;i++) pts.push([(i + 0.15 + r()*0.7)*S/6, (j + 0.15 + r()*0.7)*S/6]);
@@ -3535,6 +3784,8 @@ function initExtraGL(){
   const mk = v => ({ vbo:buffer(gl.ARRAY_BUFFER, new Float32Array(v)), n:v.length/6 });
   extra.valve = mk(valveModel());
   extra.rock = mk(rockModel());
+  extra.moonHead = mk(moonHeadModel());
+  initSupplyModels(); initVariantModels(); initSquadModels();
   const m = creatureModel();
   extra.creature = Object.fromEntries(Object.entries(m).map(([k,v]) => [k, mk(v)]));
   mpInitGL(mk);
@@ -3561,6 +3812,7 @@ function drawSinkholes(){
 function drawWorld(light, fogA, fogB){
   const u = mesh.u, t = game.time;
   drawSinkholes();
+  if (player.under){ gl.uniform1f(u.uLight, light); return; }   // lá embaixo nada disso aparece
   // montes de poeira deixados pelos meteoritos
   if (world.piles.length){
     const list = [], rocks = [];
@@ -3646,17 +3898,23 @@ function atmosphere(){
   const clear = world.clear*day, red = world.red, moon = world.moonLevel, ash = world.ashSky, smoke = playerSmoke();
   const mixC = (a,b,t) => a.map((v,i) => lerp(v,b[i],t));
   let fog = FOG;
-  fog = mixC(fog, STORM_FOG, st); fog = mixC(fog, DUST_FOG, du);
+  const acid = rainKind() === "acida" ? st : 0, snow = world.snowy;
+  const smile = world.moon && world.moon.variant === "sorridente" ? moon : 0;
+  const inferno = tornado && tornado.kind === "fogo" ? tornado.power : 0;
+  fog = mixC(fog, STORM_FOG, st); fog = mixC(fog, snow ? SNOW_FOG : DUST_FOG, du);
   fog = mixC(fog, [0.70,0.76,0.80], clear);
   fog = mixC(fog, [0.030,0.038,0.062], night);
   fog = mixC(fog, [0.36,0.13,0.07], red*0.92);
   fog = mixC(fog, [0.13,0.115,0.105], ash);
   fog = mixC(fog, [0.16,0.018,0.016], moon);
   fog = mixC(fog, [0.062,0.055,0.050], smoke);
+  fog = mixC(fog, [0.006,0.007,0.014], smile);
+  fog = mixC(fog, [0.14,0.27,0.07], acid*0.85);
+  fog = mixC(fog, [0.34,0.13,0.04], inferno*0.75);
   fog = fog.map(v => v + game.flash*0.18);
-  let light = 1 - st*0.42 - du*0.15*(1-st);
+  let light = 1 - st*0.42 - du*(snow ? 0.02 : 0.15)*(1-st);
   light = lerp(light, 1.16, clear)*lerp(1, 0.34, night)*lerp(1, 0.86, red)*lerp(1, 0.55, ash);
-  light = lerp(light, 0.58, moon)*lerp(1, 0.65, smoke) + game.flash*0.6;
+  light = lerp(lerp(light, 0.58, moon), 0.3, smile)*lerp(1, 0.65, smoke) + game.flash*0.6;
   let fogA = lerp(lerp(5, 1.5, du), 22, clear), fogB = lerp(lerp(31, 19, du), 32, clear);
   fogB = lerp(fogB, 27, night);
   fogA = lerp(lerp(fogA, 3, ash*0.5), 0.2, smoke); fogB = lerp(lerp(fogB, 20, ash*0.5), 6.5, smoke);
@@ -3665,6 +3923,10 @@ function atmosphere(){
   grade = mixC(grade, [0.82,0.92,1.18], night);
   grade = mixC(grade, [1.14,0.90,0.82], red);
   grade = mixC(grade, [1.30,0.58,0.52], moon);
+  grade = mixC(grade, [0.9,0.95,1.12], smile);
+  grade = mixC(grade, [0.86,1.18,0.72], acid);
+  grade = mixC(grade, [0.88,0.98,1.14], snow ? du : 0);
+  grade = mixC(grade, [1.2,0.9,0.7], inferno);
   // sol de dia, lua de noite
   const f = night > 0.5 ? clamp((game.clock - DAY)/NIGHT) : clamp(game.clock/DAY);
   const a = 0.35 + f*2.4;
@@ -3674,10 +3936,1127 @@ function atmosphere(){
   const orbColor = night > 0.5
     ? [...mixC([0.82,0.86,0.92], [0.95,0.08,0.04], moon), clamp((night-0.5)*2)*(1 - hidden)]
     : [1.0, 0.93, 0.66, clear*(1 - hidden)];
-  const orbSize = night > 0.5 ? lerp(0.99925, 0.9965, moon) : 0.99905;
-  const sky = moon > 0.01 ? [0.24,0.015,0.012, moon*0.92] : ash > 0.01 ? [0.12,0.10,0.09, ash*0.92]
+  if (smile > 0.01) for (let i=0;i<3;i++) orbColor[i] = lerp(orbColor[i], [1.0,0.95,0.68][i], smile);
+  const orbSize = night > 0.5 ? lerp(lerp(0.99925, 0.9965, moon), 0.988, smile) : 0.99905;
+  const sky = smile > 0.01 ? [0.004,0.005,0.012, 0.97*smile] : moon > 0.01 ? [0.24,0.015,0.012, moon*0.92] : ash > 0.01 ? [0.12,0.10,0.09, ash*0.92]
     : [0.42,0.13,0.05, red*0.82];
-  return { fog, light, fogA, fogB, grade, orb, orbColor, orbSize, sky, night, clear };
+  return { fog, light, fogA, fogB, grade, orb, orbColor, orbSize, sky, night, clear, smile };
+}
+/* ---------- Utilidades dos extras ---------- */
+const more = {};                                   // modelos novos
+const mk = build => { const v = []; build(v); return { vbo:buffer(gl.ARRAY_BUFFER, new Float32Array(v)), n:v.length/6 }; };
+const relPos = (x, y, z) => [delta(x - cam.x), y, delta(z - cam.z)];
+const place = (p, R, o) => { const r = apply(R, o); return [p[0]+r[0], p[1]+r[1], p[2]+r[2]]; };
+function model(m, R, p, tex, tint){
+  const u = mesh.u;
+  gl.uniformMatrix3fv(u.uRot, false, R); gl.uniform3f(u.uPos, p[0], p[1], p[2]);
+  if (tint) gl.uniform3f(u.uTint, tint[0], tint[1], tint[2]); else gl.uniform3f(u.uTint, 1,1,1);
+  drawArray(m.vbo, m.n, tex);
+}
+function plain(){
+  gl.uniformMatrix3fv(mesh.u.uRot, false, IDENT); gl.uniform3f(mesh.u.uPos, 0,0,0);
+  gl.uniform3f(mesh.u.uTint, 1,1,1); gl.uniform1f(mesh.u.uAlpha, 1);
+}
+const distTo = (x, z) => Math.hypot(delta(x - player.x), delta(z - player.z));
+const panTo = (x, z) => Math.sin(Math.atan2(delta(x - player.x), delta(z - player.z)) - player.yaw)*0.8;
+
+/* ---------- Sons sintetizados ---------- */
+function synth(ctx, dur, fn){
+  const rate = ctx.sampleRate, len = Math.floor(rate*dur), buf = ctx.createBuffer(1, len, rate), d = buf.getChannelData(0);
+  fn(d, rate, len);
+  let peak = 0; for (const v of d) peak = Math.max(peak, Math.abs(v));
+  if (peak > 0) for (let i=0;i<len;i++) d[i] *= 0.95/peak;
+  return buf;
+}
+// ruído com filtro passa-baixa de um polo; f = frequência de corte em função do tempo
+function filtered(d, rate, f, amp){
+  let y = 0, y2 = 0;
+  for (let i=0;i<d.length;i++){
+    const t = i/rate, k = 1 - Math.exp(-6.2832*f(t)/rate);
+    y += (Math.random()*2-1 - y)*k; y2 += (y - y2)*k;
+    d[i] += y2*amp(t);
+  }
+}
+// meteoro: rugido de pedra em chamas que cresce enquanto cai
+function makeWhoosh(ctx){
+  return synth(ctx, 2.4, (d, rate) => {
+    filtered(d, rate, t => 120 + t*t*260, t => Math.pow(t/2.4, 2.2)*3);
+    filtered(d, rate, () => 70, t => Math.pow(t/2.4, 1.5)*5);
+    for (let k=0;k<260;k++){                        // estalos do fogo
+      const at = Math.floor(Math.pow(Math.random(), 0.45)*(d.length-400)), a = Math.random()*0.5*(at/d.length);
+      for (let i=0;i<160;i++) d[at+i] += (Math.random()*2-1)*a*Math.exp(-i/30);
+    }
+  });
+}
+// impacto: baque grave, pedra partindo e cascalho caindo
+function makeBoom(ctx){
+  return synth(ctx, 2.8, (d, rate) => {
+    let ph = 0;
+    for (let i=0;i<d.length;i++){
+      const t = i/rate; ph += 6.2832*(34 + 80*Math.exp(-t*9))/rate;
+      d[i] += Math.tanh(Math.sin(ph)*2.4)*Math.exp(-t*3.2)*0.9;
+    }
+    filtered(d, rate, t => 90 + 2600*Math.exp(-t*14), t => Math.exp(-t*1.7)*3.2*Math.min(1, t*300));
+    for (let k=0;k<150;k++){
+      const s = k < 12 ? Math.random()*0.12 : 0.15 + Math.pow(Math.random(), 1.4)*2.2;
+      const at = Math.floor(s*rate), a = (k < 12 ? 0.9 : 0.25)*Math.exp(-s*1.1), tau = 20 + Math.random()*(k < 12 ? 260 : 90);
+      let y = 0;
+      for (let i=0;i<tau*5 && at+i<d.length;i++){ y += (Math.random()*2-1 - y)*0.35; d[at+i] += y*a*Math.exp(-i/tau); }
+    }
+  });
+}
+// voz de rádio: sílabas sem palavras, com o som estreito e rachado de um alto-falante pequeno
+function makeVoice(ctx){
+  return synth(ctx, 11, (d, rate, len) => {
+    const src = new Float32Array(len), vowels = [[730,1090],[530,1840],[270,2290],[570,840],[300,870],[440,1020]];
+    let t = 0.2, words = 0;
+    const bands = [];
+    while (t < 10.6){
+      const dur = rand(0.09,0.23), f0 = rand(100,150)*(words % 7 === 0 ? 1.18 : 1), v = vowels[Math.floor(Math.random()*vowels.length)];
+      bands.push([t, dur, v]);
+      let ph = 0;
+      for (let i=0;i<dur*rate;i++){
+        const k = i/(dur*rate), j = Math.floor(t*rate)+i;
+        ph = (ph + f0*(1.08 - k*0.16)/rate) % 1;
+        src[j] = ((ph*2-1) + (Math.random()*0.3-0.15) + (k < 0.18 ? Math.random()-0.5 : 0))*Math.sin(Math.PI*Math.min(1, k*1.05));
+      }
+      t += dur + (++words % 5 === 0 ? rand(0.3,0.55) : rand(0.015,0.07));
+    }
+    for (const n of [0,1]){
+      let x1 = 0, x2 = 0, y1 = 0, y2 = 0, b = 0, freq = 700;
+      for (let i=0;i<len;i++){
+        const now = i/rate;
+        while (b < bands.length-1 && now > bands[b][0] + bands[b][1]) b++;
+        freq += (bands[b][2][n] - freq)*0.004;
+        const w = 6.2832*freq/rate, al = Math.sin(w)/12, a0 = 1+al;
+        const y = (al*src[i] - al*x2 + 2*Math.cos(w)*y1 - (1-al)*y2)/a0;
+        x2 = x1; x1 = src[i]; y2 = y1; y1 = y; d[i] += y*(n ? 0.7 : 1);
+      }
+    }
+    let hp = 0;
+    for (let i=0;i<len;i++){
+      hp += (d[i]-hp)*0.07;
+      d[i] = Math.tanh((d[i]-hp)*14)*0.55 + (Math.random()*2-1)*0.05 + (Math.random() < 0.0006 ? Math.random()-0.5 : 0);
+    }
+  });
+}
+function makeChop(ctx){
+  return synth(ctx, 2, (d, rate) => {
+    filtered(d, rate, () => 320, t => Math.pow(Math.max(0, Math.sin(t*6.2832*5.5)), 6)*4 + 0.35);
+    for (let i=0;i<d.length;i++){ const t = i/rate; d[i] += Math.sin(t*6.2832*46)*Math.pow(Math.max(0, Math.sin(t*6.2832*5.5)), 4)*0.5 + Math.sin(t*6.2832*610)*0.015; }
+  });
+}
+function playBuffer(buf, vol=1, rate=1, pan=0, delay=0){
+  if (!audio || audio.ctx.state !== "running" || vol < 0.003) return null;
+  const { ctx } = audio, src = ctx.createBufferSource(), g = audio.gainNode(vol, audio.master);
+  let dest = g;
+  if (ctx.createStereoPanner){ dest = ctx.createStereoPanner(); dest.pan.value = pan; dest.connect(g); }
+  src.buffer = buf; src.playbackRate.value = rate; src.connect(dest);
+  src.start(ctx.currentTime + delay); src.onended = () => g.disconnect();
+  return src;
+}
+function initExtraAudio(){
+  const { ctx } = audio;
+  const loop = (buf, dest) => { const s = ctx.createBufferSource(); s.buffer = buf; s.loop = true; s.connect(dest); s.start(); };
+  const heli = audio.gainNode(0, audio.master); loop(makeChop(ctx), heli);
+  const noise = audio.gainNode(0, audio.master); loop(audio.white, audio.filter("bandpass", 2300, 0.8, noise));
+  const siren = audio.gainNode(0, audio.filter("lowpass", 1100, 0.7, audio.master));
+  const tones = [1, 1.012].map(m => { const o = ctx.createOscillator(); o.type = "sawtooth"; o.frequency.value = 500*m; o.connect(siren); o.start(); return [o, m]; });
+  const engine = audio.gainNode(0, audio.master);
+  const eng = ctx.createOscillator(); eng.type = "sawtooth"; eng.frequency.value = 52;
+  eng.connect(audio.filter("lowpass", 240, 2, engine)); eng.start();
+  Object.assign(audio, { heli, noise, siren, tones, engine, eng, whoosh:makeWhoosh(ctx), boom:[makeBoom(ctx), makeBoom(ctx)], voice:makeVoice(ctx) });
+}
+function updateExtraAudio(){
+  if (!audio) return;
+  if (!audio.voice) initExtraAudio();
+  const set = (g, v) => g.gain.setTargetAtTime(v, audio.ctx.currentTime, 0.1);
+  const quiet = game.mode === "struck" || game.mode === "drown";
+  const H = supply.heli;
+  set(audio.heli, H && !quiet ? clamp(1 - distTo(H.x, H.z)/110)*(player.under ? 0.3 : 0.9) : 0);
+  const B = radio.bunker, hear = radio.on && B ? (player.under === B ? 1 : clamp(1 - distTo(B.x, B.z)/7)*0.3) : 0;
+  const crackle = 0.75 + Math.random()*0.5;
+  set(audio.noise, hear*(radio.voice ? 0.025 : 0.17)*crackle);
+  if (radio.voiceGain) radio.voiceGain.gain.value = hear*0.8;
+  const hyper = tornado && tornado.kind === "hiper" && tornado.t < 50;
+  set(audio.siren, hyper && !quiet ? (player.under ? 0.02 : 0.09)*clamp(tornado.t/3)*clamp((50 - tornado.t)/8) : 0);
+  const f = 430 + 330*smooth(0.5 - 0.5*Math.cos(game.time*0.9));
+  for (const [o, m] of audio.tones) o.frequency.setTargetAtTime(f*m, audio.ctx.currentTime, 0.08);
+  const V = squad && squad.van;
+  set(audio.engine, V && !quiet ? clamp(1 - distTo(V.x, V.z)/70)*(V.moving ? 0.35 : 0.1) : 0);
+  if (V) audio.eng.frequency.setTargetAtTime(V.moving ? 78 : 46, audio.ctx.currentTime, 0.4);
+}
+
+/* ---------- Relógios de ponteiro ---------- */
+const hourNow = () => game.clock < DAY ? 6 + game.clock/DAY*12 : (18 + (game.clock - DAY)/NIGHT*12) % 24;
+function buildClock(h, add, at){
+  const x = h.x + at, y = 2.2, z = h.z + h.hd - 0.18;
+  const ring = (g, r, depth, sh) => {
+    for (let i=0;i<12;i++){
+      const a = i/12*6.2832, b = (i+1)/12*6.2832, P = t => [x+Math.sin(t)*r, y+Math.cos(t)*r, z-depth];
+      quad(g, [x,y,z-depth], P(a), P(b), [x,y,z-depth], sh);
+    }
+  };
+  const p = add(g => {
+    ring(g("door"), 0.23, 0.03, 0.8); ring(g("clockface"), 0.19, 0.045, 1.15);
+    for (let i=0;i<12;i++){
+      const a = i/12*6.2832, s = i%3 ? 0.008 : 0.016;
+      box(g("iron"), x+Math.sin(a)*0.15-s, y+Math.cos(a)*0.15-s, z-0.055, x+Math.sin(a)*0.15+s, y+Math.cos(a)*0.15+s, z-0.046);
+    }
+  }, {origin:[x,y,z], kind:"metal"}, {upper:true, clock:true});
+  clocks.push(p);
+}
+const clocks = [];
+function drawClocks(light){
+  const u = mesh.u, hour = hourNow();
+  plain();
+  gl.uniform1f(u.uLight, Math.max(light, 0.8));
+  for (const p of clocks){
+    if (p.state !== "ok") continue;
+    const o = relPos(p.x, p.y, p.z);
+    if (o[0]*o[0] + o[2]*o[2] > 144) continue;
+    const list = [];
+    for (const [a, len, w, off] of [[(hour % 12)/12*6.2832, 0.095, 0.016, 0.064], [(hour % 1)*6.2832, 0.155, 0.01, 0.07]]){
+      const dx = Math.sin(a), dy = Math.cos(a);
+      const P = (l, s) => [o[0] + dx*l + dy*s, o[1] + dy*l - dx*s, o[2] - off];
+      quad(list, P(-0.025,-w), P(len,-w*0.5), P(len,w*0.5), P(-0.025,w), 1);
+    }
+    gl.uniform3f(u.uTint, 0.06, 0.05, 0.05);
+    drawDynamic(list, "white");
+  }
+  gl.uniform3f(u.uTint, 1,1,1); gl.uniform1f(u.uLight, light);
+}
+
+/* ---------- Rádio do bunker ---------- */
+const radio = {}, supply = {};
+function resetRadio(){
+  if (radio.voice) try { radio.voice.stop(); } catch(_) {}
+  Object.assign(radio, { on:false, tries:0, need:3 + Math.floor(Math.random()*3), bunker:null, voice:null, voiceGain:null, voiceT:0 });
+  Object.assign(supply, { phase:"none", t:0, heli:null, box:null, step:0 });
+  game.safeKey = false;
+}
+// posição do rádio em cima da mesa
+const radioBox = b => { const z = b.z + (STAIR_END + ROOM_END)/2; return [[b.x-0.68, -DEEP+0.78, z+2.08], [b.x-0.07, -DEEP+1.2, z+2.4]]; };
+function radioHit(nx, ny){
+  const b = player.under;
+  if (!basis || !b || !player.inRoom) return false;
+  const d = viewRay(nx, ny), o = [b.x + delta(cam.x - b.x), cam.y, b.z + delta(cam.z - b.z)];
+  const [lo, hi] = radioBox(b), t = rayBox(o, d, lo, hi);
+  return t !== null && t < 3;
+}
+function toggleRadio(){
+  radio.bunker = player.under; radio.on = !radio.on;
+  burst({ freq:1800, q:6, dur:0.05, gain:0.3 });
+  if (!radio.on){
+    if (radio.voice) try { radio.voice.stop(); } catch(_) {}
+    radio.voice = null; radio.voiceT = 0;
+    return;
+  }
+  burst({ freq:rand(900,3000), to:rand(400,4000), q:7, dur:0.5, gain:0.2 });   // sintonia
+  if (supply.phase !== "none" || game.safeKey) return;
+  if (++radio.tries >= radio.need){
+    radio.voiceT = 12.5;
+    if (audio && audio.voice && audio.ctx.state === "running"){
+      const { ctx } = audio, src = ctx.createBufferSource(), g = audio.gainNode(0, audio.master);
+      src.buffer = audio.voice; src.connect(g); src.start(ctx.currentTime + 1.2);
+      radio.voice = src; radio.voiceGain = g;
+    }
+  }
+}
+
+/* --- depois da voz: dois minutos de caos e o helicóptero --- */
+const CHAOS_TIME = 120;
+const CHAOS = [[1,"chuva"],[7,"terremoto"],[15,"tornado"],[26,"meteoros"],[40,"cratera"],[52,"poeira"],[60,"terremoto"],[70,"geiser"],[84,"granizo"],[96,"terremoto"],[104,"incendio"]];
+const chaos = new Set();
+function updateRadio(dt){
+  if (radio.voiceT > 0 && radio.on && (radio.voiceT -= dt) <= 0){
+    radio.voice = null; radio.on = false;
+    burst({ freq:1500, q:5, dur:0.07, gain:0.25 });
+    if (supply.phase === "none"){ clearDisasters(); supply.phase = "chaos"; supply.t = 0; supply.step = 0; mpSupply(); }
+  }
+  if (supply.phase === "chaos"){
+    if (game.mode !== "alive" && game.mode !== "swept") return;
+    supply.t += dt;
+    if (!event) event = { type:"caos", t:0, dur:CHAOS_TIME, tsunami:null, rain:null };
+    while (supply.step < CHAOS.length && supply.t >= CHAOS[supply.step][0]) startChaos(CHAOS[supply.step++][1]);
+    if (supply.t >= CHAOS_TIME){
+      clearDisasters();
+      supply.phase = "delivery"; supply.t = 0; game.next = rand(100,150);
+      const b = radio.bunker || bunkers[0];
+      const [x, z, a] = mpSeeded(supply.seed, () => [wrap(b.x + rand(-2,2)), wrap(b.z - rand(8,10)), rand(0,6.28)]);
+      supply.heli = { x:wrap(x - Math.sin(a)*90), z:wrap(z - Math.cos(a)*90), y:20, dx:Math.sin(a), dz:Math.cos(a), gone:0, drop:[x,z] };
+    }
+  }
+  const H = supply.heli;
+  if (H){
+    supply.t += dt; H.gone += 11*dt;
+    H.x = wrap(H.x + H.dx*11*dt); H.z = wrap(H.z + H.dz*11*dt);
+    if (!supply.box && H.gone >= 90){
+      supply.box = { x:H.drop[0], z:H.drop[1], y:18.5, t:0, landed:0 };
+      burst({ type:"lowpass", freq:700, to:200, dur:0.5, gain:0.3*clamp(1 - distTo(H.x,H.z)/60), brown:true });
+    }
+    if (H.gone > 210) supply.heli = null;
+  }
+  const B = supply.box;
+  if (B){
+    B.t += dt;
+    if (!B.landed){
+      B.y -= 2.6*dt;
+      if (B.y <= 0){
+        B.y = 0; B.landed = 0.01;
+        burst({ type:"lowpass", freq:400, to:90, dur:0.3, gain:0.8*clamp(1 - distTo(B.x,B.z)/30), brown:true });
+        burst({ freq:900, to:300, q:1, dur:0.9, gain:0.15*clamp(1 - distTo(B.x,B.z)/18), attack:0.1 });  // pano murchando
+      }
+    } else B.landed += dt;
+  }
+}
+function startChaos(type){
+  if (type === "chuva"){ chaos.add("chuva"); game.nextBolt = 4; }
+  else if (type === "granizo"){ chaos.add("chuva"); event.variant = "granizo"; }
+  else if (type === "terremoto"){ quake = { t:0, dur:rand(9,12) }; }
+  else if (type === "tornado"){ if (!tornado) spawnTornado(); }
+  else if (type === "meteoros"){ chaos.add("meteoros"); event.spawn = 0.5; }
+  else if (type === "incendio") startFire();
+  else if (type === "poeira"){ chaos.add("poeira"); event.angle = rand(0,6.28); event.aim = 4; event.grit = 0; }
+  else if (type === "geiser"){ chaos.add("geiser"); more.geyserNext = 0; }
+  else if (type === "cratera") world.tremor = { t:0, dur:6, opened:false };
+}
+// acaba com tudo de uma vez
+function clearDisasters(){
+  event = null; wave = null; quake = null; chaos.clear();
+  if (tornado){ tornado = null; }
+  twin = null;
+  for (const p of pieces){ p.fire = null; if (p.state === "fly") dropPiece(p); }
+  flying.length = 0; fire.cells.clear(); fire.pieces = 0; burnDirty = true;
+  world.meteors.length = 0; world.ash = null; world.tremor = null;
+  more.geysers.length = 0; more.bombs.length = 0; more.sharks.length = 0; more.flash = null; more.volcano = null; squad = null;
+}
+const boxHit = (nx, ny) => {
+  const B = supply.box;
+  if (!basis || !B || !B.landed || player.under) return false;
+  const d = viewRay(nx, ny), o = [B.x + delta(cam.x - B.x), cam.y, B.z + delta(cam.z - B.z)];
+  const t = rayBox(o, d, [B.x-0.4, 0, B.z-0.4], [B.x+0.4, 0.6, B.z+0.4]);
+  return t !== null && t < 3.2 && !occluded(o, d, t);
+};
+function takeBox(){ supply.box = null; supply.phase = "done"; game.safeKey = true; sfx.key(); mpFlag("box", 1); }
+
+function initSupplyModels(){
+  more.heliBody = mk(v => {
+    const s = [1.1,0.8,0.9,0.75,1.2,0.5];
+    box(v, -0.9,-0.7,-1.6, 0.9,0.7,1.2, s); box(v, -0.7,-0.55,1.2, 0.7,0.35,2.1, s);
+    box(v, -0.22,-0.05,-4.6, 0.22,0.35,-1.6, s); box(v, -0.07,0.1,-5.0, 0.07,1.25,-4.4, s);
+    box(v, -0.12,0.7,-0.3, 0.12,1.05,0.1, s);
+    for (const x of [-0.95,0.85]){ box(v, x,-1.25,-1.3, x+0.1,-1.15,1.6, s); for (const z of [-0.8,0.8]) box(v, x,-1.15,z, x+0.1,-0.65,z+0.1, s); }
+  });
+  more.heliGlass = mk(v => { box(v, -0.62,-0.2,2.1, 0.62,0.3,2.13); for (const x of [-0.92,0.9]) box(v, x,-0.1,0.1, x+0.02,0.45,1.0); });
+  more.rotor = mk(v => { box(v, -4,0,-0.14, 4,0.04,0.14); box(v, -0.14,0.01,-4, 0.14,0.05,4); });
+  more.tailRotor = mk(v => { box(v, 0,-0.75,-0.06, 0.03,0.75,0.06); box(v, 0,-0.06,-0.75, 0.03,0.06,0.75); });
+  more.crate = mk(v => {
+    box(v, -0.3,0,-0.3, 0.3,0.45,0.3);
+    for (const x of [-0.32,0.26]) box(v, x,-0.005,-0.32, x+0.06,0.47,0.32, [0.55,0.5,0.5,0.45,0.65,0.3]);
+  });
+  // paraquedas: cúpula de oito gomos e as cordas
+  more.chute = mk(v => {
+    for (let i=0;i<8;i++){
+      const a = i/8*6.2832, b = (i+1)/8*6.2832, P = (r,t,y) => [Math.cos(t)*r, y, Math.sin(t)*r];
+      const sh = i%2 ? 1.2 : 0.6;
+      quad(v, P(1.15,a,0), P(1.15,b,0), P(0.75,b,0.45), P(0.75,a,0.45), sh);
+      quad(v, P(0.75,a,0.45), P(0.75,b,0.45), P(0.02,b,0.65), P(0.02,a,0.65), sh*1.05);
+    }
+  });
+  more.cords = mk(v => {
+    for (let i=0;i<4;i++){
+      const a = i/4*6.2832 + 0.4, x = Math.cos(a)*1.1, z = Math.sin(a)*1.1;
+      quad(v, [x,0,z], [x+0.025,0,z], [0.02,-1.35,0], [0,-1.35,0], 1);
+    }
+  });
+}
+function drawSupply(light){
+  const u = mesh.u, t = game.time, B = radio.bunker;
+  plain();
+  if (radio.on && B && player.under === B){          // luzinha do rádio
+    const [lo] = radioBox(B), list = [], o = relPos(lo[0]+0.38, lo[1]+0.1, lo[2]+0.06);
+    quad(list, o, [o[0]+0.05,o[1],o[2]], [o[0]+0.05,o[1]+0.05,o[2]], [o[0],o[1]+0.05,o[2]], 1);
+    gl.uniform1f(u.uLight, 1);
+    const k = radio.voiceT > 0 ? [0.2, 0.6 + 0.4*Math.abs(Math.sin(t*17)), 0.2] : [1, 0.2 + Math.random()*0.15, 0.1];
+    gl.uniform3f(u.uTint, k[0], k[1], k[2]); drawDynamic(list, "white");
+    gl.uniform1f(u.uLight, light); gl.uniform3f(u.uTint, 1,1,1);
+  }
+  if (player.under) return;
+  const H = supply.heli;
+  if (H){
+    const p = relPos(H.x, H.y + Math.sin(t*2)*0.15, H.z), R = rotation(Math.atan2(H.dx, H.dz), 0.1, 0);
+    gl.uniform1f(u.uLight, Math.max(light, 0.55)); gl.uniform3f(u.uFogRange, 40, 120, 0.8);
+    model(more.heliBody, R, p, "armor", [1.1,1.35,0.9]); model(more.heliGlass, R, p, "window", [1.3,1.4,1.6]);
+    model(more.rotor, mul(R, rotation(t*31, 0, 0)), place(p, R, [0,1.07,-0.1]), "iron");
+    model(more.tailRotor, mul(R, rotation(0, t*43, 0)), place(p, R, [0.12,0.6,-4.8]), "iron");
+  }
+  const X = supply.box;
+  if (X){
+    gl.uniform1f(u.uLight, Math.max(light, 0.6)); gl.uniform3f(u.uFogRange, 26, 70, 0.85);
+    const swing = X.landed ? 0 : Math.sin(X.t*1.7)*0.14, R = mul(rotation(0.5,0,0), rollZ(swing)), p = relPos(X.x, X.y, X.z);
+    model(more.crate, R, p, "door", [1.2,1.1,0.9]);
+    const k = X.landed ? smooth(X.landed/1.6) : 0;
+    // ao tocar o chão o pano murcha e escorrega para o lado
+    const squash = new Float32Array([1+k*0.35,0,0, 0,1-k*0.9,0, 0,0,1+k*0.35]);
+    const top = k ? [p[0] + k*1.5, lerp(1.75, 0.05, k), p[2] + k*0.4] : place(p, R, [0,1.75,0]);
+    model(more.chute, mul(R, squash), top, "cloth2", [1.5,1.3,1.0]);
+    if (k < 0.3) model(more.cords, R, place(p, R, [0,1.75,0]), "white", [0.2,0.2,0.2]);
+  }
+  plain(); gl.uniform1f(u.uLight, light);
+}
+/* ---------- Variantes e novos desastres ---------- */
+const VARIANTS = { tornado:["fogo","tubarao","duplo","hiper"], chuva:["acida","granizo"], tsunami:["lava"], poeira:["neve"], lua:["sorridente"] };
+const VARIANT_CHANCE = 0.16;
+let FORCE = null;                                   // variante escolhida no menu de desastres
+function pickVariant(type){
+  if (FORCE && FORCE.type === type) return FORCE.v;
+  if (TESTE_VAR && (TESTE_TIPO === type || TESTE_TIPO === "luasangue" && type === "lua")) return TESTE_VAR;
+  return VARIANTS[type] && Math.random() < VARIANT_CHANCE ? VARIANTS[type][Math.floor(Math.random()*VARIANTS[type].length)] : null;
+}
+let twin = null;                                    // o segundo tornado
+function resetVariants(){
+  twin = null; chaos.clear();
+  Object.assign(more, { sharks:[], geysers:[], bombs:[], pools:[], hail:[], flash:null, volcano:null, erupt:0,
+    cold:0, acid:0, hailTick:1, bitten:0, geyserNext:0, bombNext:0, sharkNext:6 });
+  game.air = null;
+  bunkers.forEach(b => b.water = 0);
+  houses.forEach(h => { h.water = 0; h.acid = 0; h.waves = 0; h.wreck = 0; });
+}
+const rainKind = () => event && (event.variant === "acida" || event.variant === "granizo") && raining() ? event.variant : null;
+const snowing = () => !!world.snowy && game.dust > 0.02;
+const roofOk = h => { let a = 0, ok = 0; for (const p of h.pieces) if (p.roofStrip){ a++; if (p.state === "ok") ok++; } return !a || ok >= a*0.6; };
+// sem teto sobre a cabeça
+function exposed(){
+  if (player.under) return false;
+  const h = isIndoor(player.x, player.z);
+  return !h || !roofOk(h);
+}
+const inSafe = () => { const h = !player.under && isIndoor(player.x, player.z); return h && h.safe && h.door.angle < 0.4 && h.door.piece.state === "ok" ? h : null; };
+
+/* --- tornados --- */
+function setupTornado(variant){
+  spawnTornado();
+  tornado.kind = variant || "normal";
+  if (variant === "hiper"){
+    const a = player.yaw + rand(-0.25,0.25), d = 92;
+    tornado.x = wrap(player.x + Math.sin(a)*d); tornado.z = wrap(player.z + Math.cos(a)*d);
+  }
+  if (variant === "duplo"){
+    const first = tornado;
+    spawnTornado(); twin = tornado; tornado = first;
+    const a = player.yaw + 0.85;
+    twin.x = wrap(player.x + Math.sin(a)*42); twin.z = wrap(player.z + Math.cos(a)*42);
+    twin.kind = "duplo"; twin.dir = a + rand(1.7,2.4);          // segue o próprio caminho
+    first.dir = player.yaw + Math.PI - rand(0.3,0.55);
+  }
+}
+const bigness = T => T.kind === "hiper" ? 5 : 1;
+function updateStorms(dt){
+  if (twin){
+    const main = tornado;
+    tornado = twin; updateTornado(dt); twin = tornado; tornado = main;
+    if (!tornado && twin){ tornado = twin; twin = null; }
+    if (twin && game.mode === "alive" && !player.under && twin.power > 0.6 && !inSafe() && Math.hypot(delta(player.x-twin.x), delta(player.z-twin.z)) < 4){
+      [tornado, twin] = [twin, tornado]; catchPlayer();
+    }
+  }
+  const T = tornado;
+  if (!T || T.power < 0.3) return;
+  const d = distTo(T.x, T.z);
+  if (T.kind === "fogo"){
+    if (Math.random() < dt*14){
+      const a = rand(0,6.28), r = rand(1,5.5);
+      ignite(Math.floor((T.x + Math.cos(a)*r)/2), Math.floor((T.z + Math.sin(a)*r)/2));
+      fire.age = Math.min(fire.age, 30);
+    }
+    for (const p of pieces) if (p.flammable && !p.fire && p.state !== "burnt" && Math.hypot(delta(p.x-T.x), delta(p.z-T.z)) < 8 && Math.random() < dt*0.7){ catchFire(p); fire.pieces++; }
+    if (game.mode === "alive" && !sheltered() && d < 11) damage(dt*0.12*(1 - d/13));
+    game.glow = Math.max(game.glow, clamp(1 - d/30)*T.power);
+  }
+  // o gigante puxa de muito longe
+  if (T.kind === "hiper" && game.mode === "alive" && !player.under && !inSafe() && d < 60 && d > 1){
+    const pull = Math.pow(1 - d/60, 1.3)*4.2*T.power;
+    player.x = wrap(player.x + delta(T.x - player.x)/d*pull*dt); player.z = wrap(player.z + delta(T.z - player.z)/d*pull*dt);
+    collide();
+    game.shake = Math.max(game.shake, clamp(1 - d/45)*0.45);
+  }
+}
+
+/* --- tubarões --- */
+function updateSharks(dt){
+  const T = tornado && tornado.kind === "tubarao" ? tornado : null;
+  const S = more.sharks;
+  more.bitten -= dt;
+  if (T && T.power > 0.5){
+    let orbit = S.filter(s => s.state === "orbit").length;
+    while (orbit++ < 7) S.push({ state:"orbit", a:rand(0,6.28), h:rand(2.5,13), w:rand(1.2,2.2), x:T.x, z:T.z, y:5, yaw:0, t:0, bite:0 });
+    if (game.mode === "alive" && (more.sharkNext -= dt) <= 0){
+      more.sharkNext = rand(3.5,6.5);
+      const s = S.find(s => s.state === "orbit");
+      if (s){
+        const aimed = !sheltered() && Math.random() < 0.28, time = 2.1;
+        const a = rand(0,6.28), r = rand(3,16);
+        const tx = aimed ? player.x + player.vx*time*0.6 + rand(-0.5,0.5) : player.x + Math.cos(a)*r;
+        const tz = aimed ? player.z + player.vz*time*0.6 + rand(-0.5,0.5) : player.z + Math.sin(a)*r;
+        const side = rand(0,6.28);
+        s.state = "fall"; s.x = wrap(tx - Math.cos(side)*5*time); s.z = wrap(tz - Math.sin(side)*5*time);
+        s.vx = Math.cos(side)*5; s.vz = Math.sin(side)*5; s.vy = 0; s.y = 22; s.yaw = Math.atan2(s.vx, s.vz);
+        burst({ freq:900, to:250, q:2, dur:time, gain:0.15*clamp(1 - distTo(tx,tz)/30), attack:time*0.8 });
+      }
+    }
+  }
+  for (let i=S.length-1;i>=0;i--){
+    const s = S[i]; s.t += dt; s.bite -= dt;
+    const d = distTo(s.x, s.z);
+    if (s.state === "orbit"){
+      if (!T || T.power < 0.4){ S.splice(i,1); continue; }
+      s.a += s.w*dt; const r = funnelR(s.h) + 2.2, w = sway(s.h);
+      s.x = wrap(T.x + w[0] + Math.cos(s.a)*r); s.z = wrap(T.z + w[1] + Math.sin(s.a)*r); s.y = s.h; s.yaw = -s.a;
+    } else if (s.state === "fall"){
+      s.vy -= 10*dt; s.y += s.vy*dt; s.x = wrap(s.x + s.vx*dt); s.z = wrap(s.z + s.vz*dt);
+      if (game.mode === "alive" && !sheltered() && d < 0.9 && Math.abs(s.y - cam.y) < 0.8){ sfx.impact(); damage(1); }
+      const roof = isIndoor(s.x, s.z);
+      if (s.y <= (roof ? 2.9 : Math.max(0.25, game.flood - 0.15))){
+        if (roof){ s.x = wrap(roof.x + (roof.hw+1)*Math.sign(delta(s.x-roof.x)||1)); }   // escorrega do telhado
+        s.state = "ground"; s.y = 0.25; s.t = 0;
+        burst({ type:"lowpass", freq:600, to:100, dur:0.4, gain:0.6*clamp(1 - d/30), brown:true });
+        if (game.flood > 0.3) burst({ freq:1200, q:0.6, dur:0.6, gain:0.4*clamp(1 - d/30) });
+      }
+    } else {
+      const swim = game.flood > 0.35;
+      if (swim){
+        s.t = 0; s.y = game.flood - 0.14;
+        const hunt = game.mode === "alive" && !sheltered() && d < 30;
+        const want = hunt ? Math.atan2(delta(player.x-s.x), delta(player.z-s.z)) : s.yaw + dt*0.7;
+        s.yaw += Math.atan2(Math.sin(want-s.yaw), Math.cos(want-s.yaw))*Math.min(1, dt*1.8);
+        const sp = hunt ? 2.9 : 1.5;
+        const nx = wrap(s.x + Math.sin(s.yaw)*sp*dt), nz = wrap(s.z + Math.cos(s.yaw)*sp*dt);
+        if (!isIndoor(nx,nz)){ s.x = nx; s.z = nz; } else s.yaw += dt*4;
+      } else {
+        s.y = 0.25 + Math.max(0, Math.sin(s.t*9))*0.12*(Math.sin(s.t*1.3) > 0 ? 1 : 0);
+        if (d < 5) s.yaw += Math.atan2(Math.sin(Math.atan2(delta(player.x-s.x), delta(player.z-s.z))-s.yaw), Math.cos(Math.atan2(delta(player.x-s.x), delta(player.z-s.z))-s.yaw))*dt*0.8;
+        if (s.t > 60){ S.splice(i,1); continue; }
+      }
+      if (game.mode === "alive" && !sheltered() && d < 1.45 && s.bite <= 0 && more.bitten <= 0){
+        s.bite = 3; more.bitten = 1.6; sfx.hit(); burst({ freq:700, q:3, dur:0.15, gain:0.5 }); game.shake = 1; damage(swim ? 0.42 : 0.28);
+      }
+    }
+  }
+}
+
+/* --- chuva ácida e granizo --- */
+function updateRain(dt){
+  const kind = rainKind() || (chaos.has("chuva") && event && event.variant === "granizo" ? "granizo" : null);
+  if (kind === "acida" && game.storm > 0.5){
+    more.acid += dt;
+    if (game.mode === "alive" && exposed()){
+      damage(dt*0.016);
+      if (Math.random() < dt*3) burst({ freq:rand(3500,6000), q:2, dur:0.2, gain:0.05 });
+    }
+    for (const h of houses){
+      if (h.safe) continue;
+      h.acid += dt;
+      if (h.acid > 30){
+        h.acid -= rand(5,8);
+        const roof = h.pieces.filter(p => p.roofStrip && p.state === "ok");
+        if (roof.length){
+          const p = roof[Math.floor(Math.random()*roof.length)];
+          p.char = 0.75; knock(p, rand(0,6.28), 0.2);
+          burst({ freq:3000, to:900, q:1, dur:1.1, gain:0.25*clamp(1 - distTo(h.x,h.z)/25) });
+        }
+      }
+    }
+  }
+  if (kind === "granizo" && game.storm > 0.4){
+    const home = !player.under && isIndoor(player.x, player.z);
+    if (home && Math.random() < dt*28){
+      burst({ freq:rand(500,1900)*(home.safe ? 1.8 : 1), q:home.safe ? 12 : 3, dur:rand(0.04,0.1), gain:rand(0.12,0.38) });
+    } else if (!player.under && Math.random() < dt*12) burst({ freq:rand(2500,4500), q:2, dur:0.03, gain:rand(0.03,0.1), pan:rand(-0.8,0.8) });
+    if (game.mode === "alive" && exposed() && (more.hailTick -= dt) <= 0){
+      more.hailTick = rand(1.2,3.2);
+      sfx.hit(); game.shake = Math.max(game.shake, 0.35); damage(0.045);
+    }
+  }
+}
+
+/* --- frio da nevasca --- */
+function updateCold(dt){
+  const cold = snowing() && game.dust > 0.35;
+  more.snow = clamp((more.snow || 0) + (cold ? dt/25 : -dt/60));
+  const out = cold && !sheltered();
+  more.cold = clamp(more.cold + (out ? dt : -dt*1.8), 0, 60);
+  if (game.mode === "alive" && out && more.cold > 18){
+    damage(dt*0.01 + dt*0.025*clamp((more.cold-18)/30));
+    if ((world.cough -= dt) <= 0){ world.cough = rand(2,3.5); burst({ freq:1100, q:2, dur:0.35, gain:0.1, attack:0.12 }); }
+  }
+}
+
+/* --- enchente repentina --- */
+function updateFlashFlood(dt){
+  const F = more.flash;
+  if (F){
+    F.t += dt;
+    const rising = F.t < F.hold;
+    const target = rising ? 1.85*smooth(F.t/45) : 0;
+    game.flood = rising ? Math.max(game.flood, target) : Math.max(0, game.flood - dt*0.045);
+    if (!rising && game.flood <= 0){ more.flash = null; }
+    else if (Math.random() < dt*3) burst({ freq:rand(500,1100), q:1.5, dur:rand(0.3,0.7), gain:0.06*clamp(game.flood), pan:rand(-1,1), attack:0.1 });
+  }
+  // casas fechadas ficam secas; abertas ou destruídas enchem
+  for (const h of houses){
+    const open = !h.intact || h.door.angle > 0.35 || h.door.piece.state !== "ok";
+    h.water = clamp(h.water + (open ? clamp(game.flood - h.water, -dt*0.2, dt*0.35) : -dt*0.04), 0, 2);
+  }
+  // a água desce pela escada do bunker e fica lá embaixo
+  for (const b of bunkers){
+    if (!sealed(b) && game.flood > 0.15){
+      if (b.water <= 0) burst({ type:"lowpass", freq:900, to:200, dur:2.5, gain:0.7*clamp(1 - distTo(b.x,b.z)/20), brown:true });
+      b.water = clamp(b.water + dt/7);
+    } else if (game.flood < 0.05) b.water = clamp(b.water - dt/420);
+  }
+  // afogamento
+  if (game.mode !== "alive") return;
+  const depth = player.under ? (player.under.water > 0.02 ? -DEEP + player.under.water*2.45 : -99)
+    : (isIndoor(player.x, player.z) ? isIndoor(player.x, player.z).water : game.flood);
+  const under = (player.under || more.flash) && depth > cam.y - 0.08;
+  more.breath = under ? (more.breath || 0) + dt : Math.max(0, (more.breath || 0) - dt*3);
+  if (under) game.water = 1;
+  if (more.breath > (player.under ? 3.5 : 7)){ game.mode = "drown"; game.t = 0; sfx.impact(); player.vx = player.vz = 0; touches.clear(); keys.clear(); }
+}
+// quanto a água atrapalha o passo
+function wading(){
+  const h = !player.under && isIndoor(player.x, player.z);
+  const level = player.under ? (-DEEP + (player.under.water || 0)*2.45) - floorH(player) : h ? h.water : game.flood;
+  return clamp((level - 0.15)/1.2);
+}
+
+/* --- gêiseres --- */
+function updateGeysers(dt){
+  if (during("geiser") && game.mode === "alive" && (more.geyserNext -= dt) <= 0){
+    more.geyserNext = rand(1.2,2.8);
+    const ahead = Math.random() < 0.45, a = ahead ? player.yaw + rand(-0.35,0.35) : rand(0,6.28), d = ahead ? rand(2.5,9) : rand(1,24);
+    const x = wrap(player.x + Math.sin(a)*d), z = wrap(player.z + Math.cos(a)*d);
+    if (!blocked(x,z) && more.geysers.length < 14) more.geysers.push({ x, z, t:0, on:false, hit:false });
+  }
+  for (let i=more.geysers.length-1;i>=0;i--){
+    const g = more.geysers[i]; g.t += dt;
+    const d = distTo(g.x, g.z), v = clamp(1 - d/30);
+    if (g.t < 2){ if (Math.random() < dt*9) burst({ type:"lowpass", freq:rand(160,420), dur:0.09, gain:0.35*v*v, brown:true }); }
+    else if (!g.on){ g.on = true; burst({ freq:700, to:2600, q:0.7, dur:5, gain:0.55*v, attack:0.12, pan:panTo(g.x,g.z) }); burst({ type:"lowpass", freq:500, dur:1.2, gain:0.7*v, brown:true }); }
+    if (g.t > 2 && g.t < 6.5 && d < 0.95 && game.mode === "alive" && !game.air && !sheltered()){
+      game.air = { y:0.05, vy:10.5, vx:rand(-1.5,1.5), vz:rand(-1.5,1.5) };
+      sfx.impact(); game.shake = 0.8; damage(0.17);
+    }
+    if (g.t > 7.2) more.geysers.splice(i,1);
+  }
+  const A = game.air;
+  if (A){
+    A.vy -= 10*dt; A.y += A.vy*dt;
+    if (game.mode === "alive"){
+      player.x = wrap(player.x + A.vx*dt); player.z = wrap(player.z + A.vz*dt); collide();
+      if (A.y <= 0){ game.air = null; sfx.impact(); game.shake = 1; damage(0.3); }
+    } else game.air = null;
+  }
+}
+
+/* --- erupção vulcânica --- */
+function startEruption(){
+  const a = player.yaw + rand(-0.4,0.4);
+  event.dur = rand(55,70);
+  more.volcano = { a, t:0 }; more.bombNext = 6;
+}
+function updateEruption(dt){
+  const V = more.volcano, active = during("erupcao");
+  if (V){
+    V.t += dt;
+    if (V.t < 6) game.shake = Math.max(game.shake, 0.3*Math.sin(V.t/6*Math.PI));
+    if (V.t - dt < 3 && V.t >= 3 && audio && audio.boom){ playBuffer(audio.boom[0], 0.9, 0.5); }
+    if (Math.random() < dt*0.35 && audio && audio.boom) playBuffer(audio.boom[1], 0.22, rand(0.4,0.6));
+    if (active && (more.bombNext -= dt) <= 0 && game.mode === "alive"){
+      more.bombNext = rand(1.1,2.6);
+      const T = 3.2, aimed = Math.random() < 0.14, r = aimed ? rand(0,1.5) : rand(7,34), b = Math.random() < 0.6 ? player.yaw + rand(-0.9,0.9) : rand(0,6.28);
+      const tx = player.x + Math.sin(b)*r + (aimed ? player.vx*T*0.6 : 0), tz = player.z + Math.cos(b)*r + (aimed ? player.vz*T*0.6 : 0);
+      const reach = 16, vx = -Math.sin(V.a)*reach, vz = -Math.cos(V.a)*reach, vy = -(24 - 0.5*7*T*T)/T;
+      more.bombs.push({ x:wrap(tx - vx*T), z:wrap(tz - vz*T), y:24, vx, vz, vy, size:rand(0.8,1.35), spin:rand(0,6) });
+      if (audio && audio.whoosh) playBuffer(audio.whoosh, 0.5*clamp(1 - r/45), 0.75, 0);
+    }
+    if (!active) more.volcano = V.t > 0 && (V.fade = (V.fade || 0) + dt) > 8 ? null : V;
+  }
+  for (let i=more.bombs.length-1;i>=0;i--){
+    const m = more.bombs[i];
+    m.vy -= 7*dt; m.x = wrap(m.x + m.vx*dt); m.z = wrap(m.z + m.vz*dt); m.y += m.vy*dt; m.spin += dt*3;
+    const roof = houses.find(h => h.intact && Math.abs(delta(m.x-h.x)) < h.hw+0.3 && Math.abs(delta(m.z-h.z)) < h.hd+0.3 && m.y < (h.safe ? 2.85 : 3.4));
+    if (roof || m.y <= 0.35){ more.bombs.splice(i,1); impactBomb(m, roof); }
+  }
+  for (let i=more.pools.length-1;i>=0;i--){
+    const p = more.pools[i];
+    p.t -= dt*(game.flood > 0.1 ? 8 : 1);
+    if (p.t <= 0) more.pools.splice(i,1);
+    else if (game.mode === "alive" && !sheltered() && !game.air && distTo(p.x,p.z) < p.r*smooth(p.t/20)*0.95){
+      damage(dt*1.3); game.glow = 1;
+      if ((world.cough -= dt) <= 0){ world.cough = 0.35; sfx.hit(); }
+    }
+  }
+}
+function impactBomb(m, roof){
+  const d = distTo(m.x, m.z), v = clamp(1 - d/70, 0.08, 1);
+  if (audio && audio.boom) playBuffer(audio.boom[0], v, rand(0.7,0.85), panTo(m.x,m.z));
+  game.shake = Math.max(game.shake, clamp(1 - d/30));
+  world.puffs.push({ x:m.x, y:roof ? m.y : 0.4, z:m.z, t:0, life:3.2, size:m.size*1.4 });
+  if (!roof && !overBunker(m.x, m.z)){
+    more.pools.push({ x:m.x, z:m.z, r:rand(1.7,2.9), t:100, turn:rand(0,6) });
+    for (let k=0;k<5;k++){ const a = rand(0,6.28), r = rand(2.5,4.5); ignite(Math.floor((m.x+Math.cos(a)*r)/2), Math.floor((m.z+Math.sin(a)*r)/2)); }
+    fire.age = Math.min(fire.age, 40);
+  }
+  for (const p of pieces){
+    if (p.fixed || p.tough || p.state !== "ok") continue;
+    const flat = boxDist(p, m.x, m.z);
+    if (flat < 2.8 && Math.abs(p.y - m.y) < 3.2){ knock(p, Math.atan2(delta(p.z-m.z), delta(p.x-m.x)), rand(2,7)); p.vy = rand(1,5); if (p.flammable && Math.random() < 0.4) p.char = 0.7; }
+    else if (flat < 5 && p.flammable && !p.fire && Math.random() < 0.12){ catchFire(p); fire.pieces++; }
+  }
+  if (game.mode === "alive" && !player.under && !inSafe() && d < m.size + 0.8){ sfx.hit(); damage(1); }
+}
+const overBunker = (x, z) => bunkers.some(b => Math.abs(delta(x-b.x)) < ROOM_HALF+1.6 && delta(z-b.z) > -1.8 && delta(z-b.z) < ROOM_END+1);
+
+function updateVariants(dt){
+  updateStorms(dt); updateSharks(dt); updateRain(dt); updateCold(dt);
+  updateFlashFlood(dt); updateGeysers(dt); updateEruption(dt);
+}
+const variantsBusy = () => twin || more.sharks.length || more.geysers.length || more.flash || more.volcano || more.bombs.length;
+
+function initVariantModels(){
+  more.shark = mk(v => {
+    const ring = [[-1.35,0.05,0.04],[-0.8,0.2,0.17],[-0.1,0.34,0.3],[0.6,0.3,0.27],[1.05,0.17,0.17],[1.3,0.03,0.04]];
+    for (let i=0;i<ring.length-1;i++){
+      const [z0,h0,w0] = ring[i], [z1,h1,w1] = ring[i+1];
+      const P = (z,h,w,k) => { const a = k/6*6.2832; return [Math.sin(a)*w, Math.cos(a)*h*0.85, z]; };
+      for (let k=0;k<6;k++){
+        const sh = [1.0,0.85,1.5,1.7,1.5,0.85][k];
+        quad(v, P(z0,h0,w0,k), P(z0,h0,w0,k+1), P(z1,h1,w1,k+1), P(z1,h1,w1,k), sh);
+      }
+    }
+    quad(v, [0,0.25,-0.25],[0,0.25,0.35],[0,0.75,-0.18],[0,0.75,-0.18], 0.8);       // barbatana
+    for (const s of [-1,1]) quad(v, [s*0.25,-0.1,0.15],[s*0.25,-0.1,0.5],[s*0.75,-0.3,0.0],[s*0.75,-0.3,0.0], 0.75);
+  });
+  more.sharkTail = mk(v => { quad(v, [0,0.05,0],[0,-0.05,0],[0,-0.35,-0.45],[0,-0.35,-0.45], 0.8); quad(v, [0,0.06,0],[0,-0.03,0],[0,0.6,-0.55],[0,0.6,-0.55], 0.9); });
+  more.sharkMouth = mk(v => {
+    box(v, -0.15,-0.18,0.86, 0.15,-0.1,1.14, [0.2,0.2,0.2,0.2,0.2,0.2]);
+    for (let i=0;i<5;i++) for (const y of [-0.12,-0.19]) box(v, -0.14+i*0.065,y,1.13, -0.11+i*0.065,y+0.035,1.17, [2.4,2,2.2,2.2,2.4,2]);
+    for (const x of [-0.2,0.17]) box(v, x,0.02,0.9, x+0.04,0.07,0.96, [0.1,0.1,0.1,0.1,0.1,0.1]);
+  });
+  more.cone = mk(v => {
+    const N = 11;
+    for (let i=0;i<N;i++){
+      const P = (k, r, y) => { const a = k/N*6.2832; return [Math.cos(a)*r*(1 + 0.12*Math.sin(k*4.1)), y*(1 + 0.05*Math.sin(k*7.3)), Math.sin(a)*r]; };
+      const sh = 0.55 + 0.35*Math.sin(i*1.7)**2;
+      quad(v, P(i,48,0), P(i+1,48,0), P(i+1,24,17), P(i,24,17), sh);
+      quad(v, P(i,24,17), P(i+1,24,17), P(i+1,7,34), P(i,7,34), sh*1.1);
+    }
+  });
+}
+function drawSharks(light){
+  const u = mesh.u, t = game.time;
+  for (const s of more.sharks){
+    const p = relPos(s.x, s.y, s.z);
+    if (p[0]*p[0] + p[2]*p[2] > 60*60) continue;
+    const flop = s.state === "ground" && game.flood <= 0.35;
+    const R = mul(rotation(s.yaw, s.state === "fall" ? 0.6 : 0, 0), rollZ(flop ? 1.2 : s.state === "fall" ? Math.sin(s.t*6) : 0));
+    gl.uniform1f(u.uLight, Math.max(light, 0.7));
+    model(more.shark, R, p, "stone", [0.62,0.75,0.95]);
+    model(more.sharkMouth, R, p, "white");
+    model(more.sharkTail, mul(R, rotation(Math.sin(t*(flop ? 14 : 8) + s.a)*0.55, 0, 0)), place(p, R, [0,0,-1.3]), "stone", [0.5,0.6,0.8]);
+  }
+  plain(); gl.uniform1f(u.uLight, light);
+}
+// vulcão ao longe: acompanha o jogador, então nunca se chega nele
+function drawVolcano(fogA, fogB, light){
+  const V = more.volcano;
+  if (!V || player.under) return;
+  const u = mesh.u, t = game.time, fade = clamp(V.t/4)*(V.fade ? clamp(1 - V.fade/8) : 1);
+  const p = [Math.sin(V.a)*150, -1, Math.cos(V.a)*150];
+  gl.uniform3f(u.uFogRange, 80, 260, 0.35); gl.uniform1f(u.uAlpha, fade); gl.uniform1f(u.uLight, 0.65);
+  model(more.cone, IDENT, p, "meteor", [0.8,0.66,0.62]);
+  plain(); gl.uniform1f(u.uAlpha, fade); gl.uniform1f(u.uLight, 1.2);
+  const face = (x, z) => Math.atan2(x, -z), fl = [], smoke = [];
+  for (let i=0;i<9;i++){
+    const x = p[0] + Math.cos(i*2.4)*(i%4)*1.7, z = p[2] + Math.sin(i*2.4)*(i%4)*1.7, h = 7 + 9*Math.abs(Math.sin(t*3 + i));
+    card(fl, x, 32, z, 6, h, face(x,z), 1.2);
+  }
+  // rios de lava descendo pela encosta
+  for (let s=-1;s<=1;s++) for (let i=0;i<9;i++){
+    const k = i/9, a = V.a + Math.PI + s*0.75 + Math.sin(i*1.9+s)*0.06, r = 8 + k*33;
+    card(fl, p[0] + Math.sin(a)*r, 30 - k*29, p[2] + Math.cos(a)*r, 2.6, 4.2, face(p[0],p[2]), 0.9);
+  }
+  drawDynamic(fl, "fire" + (Math.floor(t*8)&3));
+  for (let i=0;i<22;i++){
+    const k = (t*0.05 + i/22)%1, x = p[0] + Math.sin(i*5.1)*k*16 + k*22, z = p[2] + Math.cos(i*3.3)*k*10;
+    card(smoke, x, 36 + k*52, z, 9 + k*30, 9 + k*30, face(x,z), 1);
+  }
+  gl.uniform1f(u.uLight, 0.7); gl.uniform1f(u.uAlpha, 0.85*fade); drawDynamic(smoke, "plume");
+  plain(); gl.uniform1f(u.uLight, light); gl.uniform3f(u.uFogRange, fogA, fogB, 1);
+}
+function drawHazards(light, fogA, fogB){
+  const u = mesh.u, t = game.time;
+  plain();
+  if (!player.under){
+    // poças de lava
+    const lava = [], crust = [], rocks = [];
+    for (const p of more.pools){
+      const x = delta(p.x - cam.x), z = delta(p.z - cam.z), s = p.r*smooth(p.t/20);
+      if (x*x + z*z > 55*55) continue;
+      for (let i=0;i<10;i++){
+        const E = (k, m, y) => { const q = p.turn + k/10*6.283, r = s*m*(1 + 0.22*Math.sin((k%10)*5.7)); return [x+Math.cos(q)*r, y, z+Math.sin(q)*r, (x+Math.cos(q)*r)*0.5 + t*0.05, (z+Math.sin(q)*r)*0.5, 1.2]; };
+        const c = [x, 0.09, z, x*0.5 + t*0.05, z*0.5, 1.35];
+        lava.push(...c, ...E(i,0.85,0.07), ...E(i+1,0.85,0.07));
+        const a = E(i,0.85,0.075), b = E(i+1,0.85,0.075), d = E(i,1.18,0.03), e = E(i+1,1.18,0.03);
+        crust.push(...a,...d,...e, ...a,...e,...b);
+      }
+      for (let i=0;i<6;i++){ const a = p.turn + i*1.7, r = s*(1 + (i%3)*0.3); card(rocks, x+Math.cos(a)*r, 0, z+Math.sin(a)*r, 0.45, 0.35, a, 0.9); }
+    }
+    gl.uniform1f(u.uLight, 1); gl.uniform3f(u.uFogRange, 25, 70, 0.8);
+    drawDynamic(lava, "lava"); gl.uniform1f(u.uLight, 0.8); drawDynamic(crust, "meteor"); drawDynamic(rocks, "meteor");
+    for (const m of more.bombs){
+      const x = delta(m.x - cam.x), z = delta(m.z - cam.z), s = m.size;
+      gl.uniform1f(u.uLight, 1.15);
+      model(extra.rock, rotation(m.spin, m.spin*0.7, 0).map(v => v*s), [x, m.y, z], "lava");
+      plain(); gl.uniform1f(u.uLight, 1);
+      const fl = [], l = Math.hypot(m.vx, m.vy, m.vz);
+      for (let i=0;i<7;i++){ const k = (i+0.6)*s*0.8, w = s*(1.8 - i*0.18); card(fl, x - m.vx/l*k, m.y - m.vy/l*k - w*0.5, z - m.vz/l*k, w, w*1.2, Math.atan2(x,-z), 1); }
+      drawDynamic(fl, "fire" + (Math.floor(t*14)&3));
+    }
+    // gêiseres
+    gl.uniform1f(u.uLight, Math.max(light, 0.75));
+    for (const g of more.geysers){
+      const x = delta(g.x - cam.x), z = delta(g.z - cam.z), list = [], wet = [];
+      if (x*x + z*z > 45*45) continue;
+      for (let i=0;i<8;i++){
+        const a = i/8*6.283, b = (i+1)/8*6.283, r = 0.8;
+        wet.push(x,0.04,z, 0.5,0.5,0.7, x+Math.cos(a)*r,0.04,z+Math.sin(a)*r, Math.cos(a),Math.sin(a),0.5, x+Math.cos(b)*r,0.04,z+Math.sin(b)*r, Math.cos(b),Math.sin(b),0.5);
+      }
+      drawDynamic(wet, "sea");
+      const up = smooth((g.t-2)/0.25)*smooth((7.2-g.t)/0.8);
+      if (g.t < 2) for (let i=0;i<7;i++){ const a = i*2.4, k = (t*2.5 + i*0.37)%1; card(list, x+Math.cos(a)*0.5*(i%3)/2, k*0.35, z+Math.sin(a)*0.5*(i%3)/2, 0.14, 0.14, Math.atan2(x,-z), 1); }
+      else for (let i=0;i<26;i++){
+        const k = (t*1.8 + i/26)%1, a = i*2.4, r = k*k*0.9;
+        card(list, x+Math.cos(a)*r, k*8*up - 0.2, z+Math.sin(a)*r, 0.35+k*1.1, (0.8+k*1.1)*up, Math.atan2(x,-z) + i, 1);
+      }
+      gl.uniform1f(u.uAlpha, 0.7); drawDynamic(list, "foam"); gl.uniform1f(u.uAlpha, 1);
+    }
+    // granizo
+    const kind = rainKind() || (event && event.variant === "granizo" && game.storm > 0.4 ? "granizo" : null);
+    if (kind === "granizo"){
+      const list = [];
+      for (let i=0;i<170;i++){
+        const d = drops[i], y = ((d[1] - t*(9 + i%4)) % 6 + 6) % 6;
+        const x = ((d[0] - cam.x) % 18 + 27) % 18 - 9, z = ((d[2] - cam.z) % 18 + 27) % 18 - 9;
+        if (isIndoor(cam.x+x, cam.z+z) && y < 3.6) continue;
+        card(list, x, y < 0.25 ? 0 : y, z, 0.045, 0.045, Math.atan2(x,-z), 1);
+      }
+      gl.uniform3f(u.uTint, 1.4,1.55,1.7); gl.uniform1f(u.uLight, 1); gl.uniform3f(u.uFogRange, 4, 20, 0.7);
+      drawDynamic(list, "white");
+    }
+  }
+  plain(); gl.uniform1f(u.uLight, light); gl.uniform3f(u.uFogRange, fogA, fogB, 1);
+  drawSharks(light);
+  // água dentro das casas e dos bunkers
+  const sheet = (x0,z0,x1,z1,y,alpha) => {
+    const list = [], P = (x,z) => [delta(x - cam.x), y + Math.sin(x*3 + t*2)*0.012, delta(z - cam.z), x*0.3 + t*0.05, z*0.3, 0.85];
+    const a = P(x0,z0), b = P(x1,z0), c = P(x1,z1), d = P(x0,z1);
+    list.push(...a,...b,...c, ...a,...c,...d); gl.uniform1f(u.uAlpha, alpha); drawDynamic(list, "sea"); gl.uniform1f(u.uAlpha, 1);
+  };
+  for (const h of houses) if (h.water > 0.03 && distTo(h.x,h.z) < 40) sheet(h.x-h.hw+0.1, h.z-h.hd+0.1, h.x+h.hw-0.1, h.z+h.hd-0.1, h.water, 0.72);
+  const b = player.under;
+  if (b && b.water > 0.02) sheet(b.x-ROOM_HALF, b.z+1.2, b.x+ROOM_HALF, b.z+ROOM_END, -DEEP + b.water*2.45, 0.75);
+}
+/* ---------- Excursão militar ---------- */
+let squad = null;
+const VAN_SPEED = 11;
+function startExcursion(){
+  const a = player.yaw + rand(-0.5,0.5), stop = rand(17,21), far = 82;
+  const dx = -Math.sin(a), dz = -Math.cos(a);                 // a van vem na sua direção
+  const sx = wrap(player.x - dx*stop + dz*4), sz = wrap(player.z - dz*stop - dx*4);
+  squad = { phase:"arrive", t:0, van:{ x:wrap(sx - dx*(far-stop)), z:wrap(sz - dz*(far-stop)), sx, sz, dx, dz, moving:true, doors:0, left:far-stop },
+    men:[], known:null, seen:0, search:rand(25,40), breacher:null, bombs:[], shouts:0 };
+  event.dur = 600;
+}
+const shout = (x, z) => {
+  const v = clamp(1 - distTo(x,z)/45);
+  if (audio && audio.voice){
+    const src = playBuffer(audio.voice, v*0.7, 1.12, panTo(x,z));
+    if (src) src.stop(audio.ctx.currentTime + 0.9);
+  }
+};
+// van: a porta traseira fica no lado de trás do sentido de marcha
+const rearOf = (V, d, side=0) => ({ x:wrap(V.x - V.dx*d + V.dz*side), z:wrap(V.z - V.dz*d - V.dx*side) });
+function canSee(m){
+  if (game.mode !== "alive" || player.under) return false;
+  const h = isIndoor(player.x, player.z), mh = houseAt(m.x, m.z);
+  const dx = delta(player.x - m.x), dz = delta(player.z - m.z), d = Math.hypot(dx,dz);
+  if (d > 24 || game.dust > 0.6 || playerSmoke() > 0.5) return false;
+  if (h && h !== mh && !(h.door.angle > 0.9 || h.door.piece.state !== "ok")) return false;
+  if (d > 5 && (dx*Math.sin(m.yaw) + dz*Math.cos(m.yaw))/d < 0.35) return false;      // só olha para a frente
+  const o = [m.x, 1.55, m.z], dir = [dx/d, (cam.y - 1.55)/d, dz/d], l = Math.hypot(...dir);
+  return !occluded(o, dir.map(v => v/l), d*l - 0.4);
+}
+function stepMan(m, goal, speed, dt){
+  const dx = delta(goal.x - m.x), dz = delta(goal.z - m.z), d = Math.hypot(dx,dz);
+  if (d < 0.35) return true;
+  const want = Math.atan2(dx,dz);
+  m.yaw += Math.atan2(Math.sin(want-m.yaw), Math.cos(want-m.yaw))*Math.min(1, dt*9);
+  m.x = wrap(m.x + dx/d*speed*dt); m.z = wrap(m.z + dz/d*speed*dt);
+  m.phase += dt*speed*2.6; m.anim = speed > 2.5 ? "run" : "walk";
+  if ((m.foot -= dt*speed) <= 0){
+    m.foot = 1.1; const v = clamp(1 - distTo(m.x,m.z)/25);
+    burst({ type:"lowpass", freq:340, dur:0.08, gain:0.22*v*v, brown:true, pan:panTo(m.x,m.z) });
+  }
+  return false;
+}
+function shoot(m, dt){
+  const d = distTo(m.x, m.z);
+  const want = Math.atan2(delta(player.x-m.x), delta(player.z-m.z));
+  m.yaw += Math.atan2(Math.sin(want-m.yaw), Math.cos(want-m.yaw))*Math.min(1, dt*8);
+  m.anim = "aim"; m.aimed += dt;
+  if (m.aimed > 0.8 && (m.reload -= dt) <= 0){
+    m.reload = rand(1.1,2.1); m.flash = 0.09;
+    const v = clamp(1 - d/55, 0.15, 1), pan = panTo(m.x,m.z);
+    burst({ type:"lowpass", freq:2600, to:200, dur:0.22, gain:0.9*v, pan });
+    burst({ freq:1500, q:0.7, dur:0.06, gain:0.6*v, pan });
+    burst({ type:"lowpass", freq:400, dur:0.45, gain:0.4*v, delay:0.08, brown:true, pan });
+    const chance = clamp(0.62 - d/48, 0.12, 0.55)*(Math.hypot(player.vx, player.vz) > 3 ? 0.55 : 1);
+    if (Math.random() < chance){ sfx.hit(); game.shake = 0.8; damage(0.17); }
+    else burst({ freq:rand(3000,5000), to:900, q:9, dur:0.13, gain:0.16, delay:0.05, pan:rand(-1,1) });   // zunido
+  }
+}
+function updateExcursion(dt){
+  const S = squad;
+  if (!S) return;
+  S.t += dt;
+  const V = S.van;
+  if (S.phase === "arrive" || S.phase === "leave"){
+    V.moving = true;
+    const leaving = S.phase === "leave";
+    const sp = leaving ? VAN_SPEED*smooth(S.t/3) : Math.max(1.2, VAN_SPEED*clamp(V.left/14));
+    const move = leaving ? sp*dt : Math.min(V.left, sp*dt);
+    V.x = wrap(V.x + V.dx*move); V.z = wrap(V.z + V.dz*move); V.left -= move;
+    if (!leaving && V.left <= 0.05){
+      S.phase = "open"; S.t = 0; V.moving = false;
+      burst({ type:"lowpass", freq:800, to:150, dur:0.5, gain:0.4*clamp(1 - distTo(V.x,V.z)/35), brown:true });
+    }
+    if (leaving && S.t > 11){ squad = null; if (event) event.dur = event.t; return; }
+  } else if (S.phase === "open"){
+    const before = V.doors; V.doors = clamp((S.t - 0.8)/0.6);
+    if (before === 0 && V.doors > 0) sfx.slam(0.7*clamp(1 - distTo(V.x,V.z)/35));
+    if (S.men.length < 4 && S.t > 1.6 + S.men.length*0.55){
+      const i = S.men.length, p = rearOf(V, 3.4, (i%2 ? 0.45 : -0.45));
+      S.men.push({ x:p.x, z:p.z, y:0.45, yaw:Math.atan2(-V.dx,-V.dz), i, phase:rand(0,6), anim:"idle", under:null, foot:0, aimed:0, reload:rand(0.3,1), flash:0, wait:0.4, goal:null, in:false });
+      shout(p.x, p.z);
+    }
+    if (S.men.length >= 4 && S.t > 4.2){ S.phase = "search"; S.t = 0; }
+  } else if (S.phase === "search" && (S.t > 100 || game.mode === "dead")){
+    S.phase = "return"; S.t = 0; S.known = null; S.bombs.length = 0; shout(S.men[0].x, S.men[0].z);
+  } else if (S.phase === "return"){
+    if (S.men.every(m => m.in) || S.t > 30){
+      S.men.length = 0;
+      const before = V.doors; V.doors = clamp(V.doors - dt*1.8);
+      if (before === 1) sfx.slam(0.8*clamp(1 - distTo(V.x,V.z)/35));
+      if (V.doors <= 0){ S.phase = "leave"; S.t = 0; }
+    }
+  }
+  // quem estiver dentro de uma casa fechada ao alcance dos olhos deles fica marcado
+  if (S.phase === "search"){
+    let spotted = false;
+    for (const m of S.men) if (canSee(m)){ spotted = true; m.sees = 0.4; }
+    if (spotted){
+      if (!S.known) shout(player.x, player.z);
+      S.known = { x:player.x, z:player.z }; S.seen = S.t;
+    } else if (S.known && S.t - S.seen > 22 && !isIndoor(S.known.x, S.known.z)) S.known = null;
+    // se não acham ninguém, às vezes arrombam uma casa para procurar
+    if (!S.known && S.t > S.search){
+      S.search = S.t + rand(30,45);
+      const near = houses.filter(h => h.door.piece.state === "ok" && h.door.angle < 0.5 && Math.hypot(delta(h.x-V.x), delta(h.z-V.z)) < 40);
+      if (near.length){ const h = near[Math.floor(Math.random()*near.length)]; S.known = { x:h.x, z:h.z }; S.seen = S.t; }
+    }
+  }
+  for (const m of S.men){
+    if (m.in) continue;
+    m.flash -= dt; m.sees = (m.sees || 0) - dt;
+    if (m.y > 0){ m.y = Math.max(0, m.y - dt*1.6); }
+    if (S.phase === "open"){ stepMan(m, rearOf(V, 5.2, (m.i-1.5)*1.4), 2, dt) && (m.anim = "idle"); }
+    else if (S.phase === "return"){
+      const rear = rearOf(V, 3.1), d = Math.hypot(delta(rear.x-m.x), delta(rear.z-m.z));
+      const g = houseAt(m.x,m.z) || yards.some(y => inside(y, m.x, m.z)) ? creatureGoal(m, { x:rear.x, z:rear.z, under:null }) : d > 6 ? rearOf(V, 5) : rear;
+      if (g.bash) breach(m, g.bash, dt);
+      else if (stepMan(m, g, 4.4, dt) && d < 0.6) m.in = true;
+      if (d < 0.8) m.in = true;
+    } else if (S.phase === "search"){
+      if (m.sees > 0 && distTo(m.x,m.z) < 15){ shoot(m, dt); }
+      else {
+        m.aimed = 0;
+        if (S.known){
+          // cada um chega por um lado
+          const k = S.known, home = isIndoor(k.x, k.z);
+          const who = home ? { x:k.x, z:k.z, under:null } : { x:wrap(k.x + (m.i-1.5)*1.6), z:k.z, under:null };
+          const g = creatureGoal(m, who);
+          if (g.bash){
+            const done = stepMan(m, { x:wrap(g.x + (m.i-1.5)*0.7), z:wrap(g.z + (m.i ? (g.z > g.bash.door.z ? 0.9 : -0.9) : 0)) }, 3.4, dt);
+            if (m.i === 0 || (!S.men[0] || S.men[0].in)){ if (done || Math.hypot(delta(g.x-m.x), delta(g.z-m.z)) < 0.9) breach(m, g.bash, dt); }
+            else if (done) m.anim = "aim";
+          } else if (stepMan(m, g, 3.2, dt)){
+            m.anim = "aim";
+            if (Math.hypot(delta(k.x-m.x), delta(k.z-m.z)) < 2.5 && S.t - S.seen > 4) S.known = null;
+          }
+        } else {
+          if (m.wait > 0){ m.wait -= dt; m.anim = "look"; }
+          else {
+            if (!m.goal || (m.walk -= dt) < 0){
+              const a = rand(0,6.28), r = rand(5,24); m.goal = { x:wrap(V.x + Math.cos(a)*r), z:wrap(V.z + Math.sin(a)*r), under:null }; m.walk = 12;
+            }
+            const g = creatureGoal(m, m.goal);
+            if (g.bash){ m.goal = null; m.wait = 1; }
+            else if (stepMan(m, g, 1.6, dt)){ m.goal = null; m.wait = rand(1.5,3.5); }
+          }
+        }
+      }
+    }
+    for (const o of S.men){
+      if (o === m || o.in) continue;
+      const dx = delta(m.x-o.x), dz = delta(m.z-o.z), e = Math.hypot(dx,dz);
+      if (e < 0.65 && e > 0.001){ m.x = wrap(m.x + dx/e*(0.65-e)*0.5); m.z = wrap(m.z + dz/e*(0.65-e)*0.5); }
+    }
+    creatureCollide(m); m.under = null;
+    const vx = delta(m.x - V.x), vz = delta(m.z - V.z), along = vx*V.dx + vz*V.dz, side = vx*V.dz - vz*V.dx;
+    if (Math.abs(along) < 2.5 && Math.abs(side) < 1.35){ const s = Math.sign(side || 1)*(1.35 - Math.abs(side)); m.x = wrap(m.x + V.dz*s); m.z = wrap(m.z - V.dx*s); }
+  }
+  // cargas explosivas
+  for (let i=S.bombs.length-1;i>=0;i--){
+    const c = S.bombs[i]; c.t -= dt;
+    if ((c.beep -= dt) <= 0){ c.beep = Math.max(0.12, c.t*0.18); tone("square", 2100, 2100, 0.06, 0.12*clamp(1 - distTo(c.x,c.z)/25)); }
+    if (c.t <= 0){ S.bombs.splice(i,1); explode(c); }
+  }
+}
+function breach(m, target, dt){
+  const S = squad, h = target;
+  if (h.angle !== undefined || !h.door){ S.known = null; m.anim = "idle"; return; }   // porta do bunker: não há o que fazer
+  const door = h.door, x = wrap(door.x + door.w/2), z = wrap(door.z + 0.09);
+  const face = Math.atan2(delta(x-m.x), delta(z-m.z));
+  m.yaw += Math.atan2(Math.sin(face-m.yaw), Math.cos(face-m.yaw))*Math.min(1, dt*8);
+  if (S.bombs.some(c => c.house === h)){ m.anim = "aim"; return; }
+  m.anim = "plant"; m.plant = (m.plant || 0) + dt;
+  if (m.plant > 2.2){
+    m.plant = 0;
+    S.bombs.push({ house:h, x, z:wrap(z + (delta(m.z-z) < 0 ? -0.16 : 0.16)), t:2.4, beep:0 });
+  }
+}
+function explode(c){
+  const h = c.house, door = h.door, d = distTo(c.x, c.z);
+  if (audio && audio.boom) playBuffer(audio.boom[1], clamp(1 - d/60, 0.15, 1), 1.25, panTo(c.x,c.z));
+  game.shake = Math.max(game.shake, clamp(1 - d/18));
+  world.puffs.push({ x:c.x, y:1, z:c.z, t:0, life:1.8, size:0.7 });
+  if (door.piece.state === "ok"){
+    door.hits = (door.hits || 0) + 1;
+    if (door.hits >= (door.iron ? 2 : 1)){
+      knock(door.piece, delta(player.z - c.z) < 0 ? 1.57 : -1.57, rand(2.5,4));
+      door.locked = false; sfx.crash("wood", 1);
+    } else door.shake = 0.5;
+  }
+  if (game.mode === "alive" && !player.under && d < 2.6){ sfx.hit(); damage(0.45*(1 - d/3.5)); }
+}
+
+function initSquadModels(){
+  const s = [1.05,0.8,0.85,0.72,1.15,0.5];
+  const part = list => mk(v => { for (const b of list) box(v, ...b, s); });
+  more.sTorso = part([[-0.23,0,-0.12, 0.23,0.62,0.12],[-0.26,0.18,-0.16, 0.26,0.55,0.16],[-0.2,0.2,0.16, -0.06,0.34,0.2],[0.06,0.2,0.16, 0.2,0.34,0.2],[-0.18,0.1,-0.27, 0.18,0.5,-0.16],[-0.24,-0.02,-0.14, 0.24,0.08,0.14],[-0.07,0.6,-0.07, 0.07,0.7,0.07]]);
+  more.sHead = part([[-0.13,0,-0.12, 0.13,0.25,0.12],[-0.16,0.2,-0.16, 0.16,0.33,0.16],[-0.15,0.13,-0.15, 0.15,0.21,-0.02]]);
+  more.sMask = part([[-0.09,0.02,0.11, 0.09,0.14,0.17],[-0.05,0.0,0.15, 0.05,0.08,0.23],[-0.15,0.03,0.08, -0.09,0.1,0.15],[0.09,0.03,0.08, 0.15,0.1,0.15]]);
+  more.sUpper = part([[-0.075,-0.33,-0.075, 0.075,0.03,0.075]]);
+  more.sFore = part([[-0.06,-0.3,-0.06, 0.06,0,0.06],[-0.065,-0.38,-0.065, 0.065,-0.29,0.065]]);
+  more.sThigh = part([[-0.095,-0.46,-0.095, 0.095,0.02,0.095],[-0.11,-0.3,-0.02, -0.09,-0.1,0.1]]);
+  more.sShin = part([[-0.08,-0.4,-0.08, 0.08,0,0.08],[-0.095,-0.5,-0.09, 0.095,-0.36,0.16],[-0.09,-0.07,0.05, 0.09,0.05,0.12]]);
+  more.rifle = part([[-0.035,-0.04,-0.28, 0.035,0.07,0.3],[-0.015,0.0,0.3, 0.015,0.035,0.68],[-0.025,-0.2,0.02, 0.025,-0.04,0.12],[-0.03,-0.1,-0.34, 0.03,0.04,-0.24],[-0.02,0.07,-0.06, 0.02,0.12,0.12]]);
+  more.charge = part([[-0.14,-0.1,-0.04, 0.14,0.1,0.04]]);
+  more.vanBody = part([[-1.05,0.5,-2.4, -0.97,2.25,1.3],[0.97,0.5,-2.4, 1.05,2.25,1.3],[-1.05,2.17,-2.4, 1.05,2.3,1.3],[-1.05,0.42,-2.4, 1.05,0.56,1.3],
+    [-1.05,0.45,1.3, 1.05,1.95,2.25],[-1.0,1.95,1.3, 1.0,2.2,1.75],[-1.0,0.45,2.25, 1.0,1.15,2.65],[-1.1,0.35,2.55, 1.1,0.62,2.75],[-1.1,0.35,-2.55, 1.1,0.5,-2.38],[-1.0,0.55,1.24, 1.0,2.2,1.3]]);
+  more.vanGlass = part([[-0.9,1.35,2.2, 0.9,1.88,2.28],[-1.07,1.3,1.45, -1.05,1.85,2.1],[1.05,1.3,1.45, 1.07,1.85,2.1]]);
+  more.vanLight = part([[-0.85,0.75,2.65, -0.55,0.95,2.68],[0.55,0.75,2.65, 0.85,0.95,2.68]]);
+  more.vanTail = part([[-1.0,0.6,-2.44, -0.88,0.9,-2.4],[0.88,0.6,-2.44, 1.0,0.9,-2.4]]);
+  // portas traseiras, com a dobradiça na origem
+  more.vanDoorL = part([[0,0,-0.07, 1.0,1.68,0],[0.82,0.75,-0.1, 0.92,0.85,-0.07]]);
+  more.vanDoorR = part([[-1.0,0,-0.07, 0,1.68,0],[-0.92,0.75,-0.1, -0.82,0.85,-0.07]]);
+  more.wheel = mk(v => {
+    for (let i=0;i<8;i++){
+      const P = (k,x,r) => [x, Math.cos(k/8*6.283)*r, Math.sin(k/8*6.283)*r];
+      quad(v, P(i,-0.14,0.45), P(i+1,-0.14,0.45), P(i+1,0.14,0.45), P(i,0.14,0.45), 0.5 + 0.2*(i%2));
+      for (const x of [-0.14,0.14]){ quad(v, P(i,x,0.45), P(i+1,x,0.45), P(i+1,x,0.2), P(i,x,0.2), 0.45); quad(v, P(i,x,0.2), P(i+1,x,0.2), [x,0,0], [x,0,0], 1.7); }
+    }
+  });
+}
+function drawSquad(light){
+  const S = squad;
+  if (!S || player.under) return;
+  const u = mesh.u, V = S.van, t = game.time;
+  gl.uniform1f(u.uLight, Math.max(light, 0.55)); gl.uniform3f(u.uFogRange, 24, 62, 0.92);
+  const vp = relPos(V.x, V.moving ? Math.sin(t*23)*0.015 : 0, V.z), VR = rotation(Math.atan2(V.dx, V.dz), 0, 0);
+  const black = [0.32,0.33,0.36];
+  model(more.vanBody, VR, vp, "armor", black);
+  model(more.vanGlass, VR, vp, "window", [0.7,0.8,0.9]);
+  gl.uniform1f(u.uLight, 1.1); model(more.vanLight, VR, vp, "lamp"); model(more.vanTail, VR, vp, "valve", [1.4,0.7,0.7]);
+  gl.uniform1f(u.uLight, Math.max(light, 0.55));
+  const open = smooth(V.doors)*1.9;
+  for (const [m, x, a] of [[more.vanDoorL,-1.0,open],[more.vanDoorR,1.0,-open]])
+    model(m, mul(VR, rotation(a,0,0)), place(vp, VR, [x,0.55,-2.4]), "armor", black);
+  const roll = V.moving ? t*13 : 0;
+  for (const x of [-1.0,1.0]) for (const z of [-1.55,1.75]) model(more.wheel, mul(VR, rotation(0,roll,0)), place(vp, VR, [x,0.45,z]), "iron", [0.45,0.45,0.45]);
+  for (const c of S.bombs){
+    const p = relPos(c.x, 1.05, c.z);
+    model(more.charge, IDENT, p, Math.floor(c.t/Math.max(0.1, c.beep+0.05)*3)%2 ? "valve" : "iron");
+  }
+  const cloth = [0.52,0.6,0.46], dark = [0.3,0.32,0.3];
+  for (const m of S.men){
+    if (m.in) continue;
+    const q = relPos(m.x, m.y, m.z);
+    if (q[0]*q[0] + q[2]*q[2] > 55*55) continue;
+    const P = Math.floor(m.phase*4)/4, moving = m.anim === "run" || m.anim === "walk", run = m.anim === "run";
+    const amp = moving ? (run ? 0.85 : 0.5) : 0, plant = m.anim === "plant", aim = m.anim === "aim";
+    const base = rotation(m.yaw + (m.anim === "look" ? Math.sin(t*1.1 + m.i*2)*0.7 : 0), 0, 0);
+    const hipY = plant ? 0.55 : 0.98 + (moving ? Math.abs(Math.cos(P))*0.05 : Math.sin(t*2 + m.i)*0.008);
+    const hip = [q[0], q[1] + hipY, q[2]];
+    const lean = plant ? 0.55 : run ? 0.28 : aim ? 0.08 : 0.04;
+    const TR = mul(base, rotation(0, lean, 0));
+    model(more.sTorso, TR, hip, "armor", cloth);
+    for (const s of [-1,1]){
+      const sw = Math.sin(P + (s > 0 ? 0 : Math.PI));
+      // pernas (o joelho dobra quando a perna volta)
+      const th = plant ? (s > 0 ? -1.5 : -0.2) : -sw*amp + (aim && s > 0 ? -0.2 : 0);
+      const knee = plant ? (s > 0 ? 1.55 : 1.7) : moving ? Math.max(0, Math.cos(P + (s > 0 ? 0 : Math.PI)))*(run ? 1.4 : 0.8) : 0.04;
+      const LR = mul(base, rotation(0, th, 0)), LP = place(hip, base, [s*0.13, 0, 0]);
+      model(more.sThigh, LR, LP, "armor", cloth);
+      model(more.sShin, mul(LR, rotation(0, knee, 0)), place(LP, LR, [0,-0.46,0]), "armor", dark);
+      // braços: sempre segurando a arma
+      const up = plant ? -1.25 + Math.sin(t*14 + s)*0.2 : aim ? -1.15 : -0.45 + (run ? sw*0.12 : 0);
+      const bend = plant ? -0.3 : aim ? (s > 0 ? -0.35 : -0.75) : -1.15;
+      const AR = mul(TR, mul(rollZ(s*0.12), rotation(-s*(plant ? 0.1 : 0.35), up, 0))), AP = place(hip, TR, [s*0.3, 0.52, 0]);
+      model(more.sUpper, AR, AP, "armor", cloth);
+      model(more.sFore, mul(AR, rotation(-s*0.35, bend, 0)), place(AP, AR, [0,-0.33,0]), "armor", dark);
+    }
+    const kick = m.flash > 0 ? 0.06 : 0;
+    const GR = mul(TR, rotation(aim ? 0 : -0.35, aim ? -0.08 - kick : 0.42, 0)), GP = place(hip, TR, aim ? [0.1, 0.45, 0.34 - kick] : [0.04, 0.22, 0.3]);
+    if (plant) model(more.rifle, mul(TR, rotation(1.57,0,0.4)), place(hip, TR, [0,0.35,-0.34]), "iron", [0.45,0.45,0.45]);
+    else model(more.rifle, GR, GP, "iron", [0.45,0.45,0.45]);
+    const HR = mul(base, rotation(m.anim === "look" ? Math.sin(t*2.3 + m.i)*0.6 : 0, aim ? 0.08 : 0, 0)), HP = place(hip, TR, [0,0.68,0]);
+    model(more.sHead, HR, HP, "armor", dark);
+    model(more.sMask, HR, HP, "iron", [0.7,0.72,0.7]);
+    if (m.flash > 0){
+      plain(); gl.uniform1f(u.uLight, 1.4);
+      const tip = place(GP, GR, [0,0.015,0.78]), list = [];
+      card(list, tip[0], tip[1]-0.18, tip[2], 0.36, 0.36, Math.atan2(tip[0],-tip[2]), 1);
+      drawDynamic(list, "fire" + (m.i&3)); gl.uniform1f(u.uLight, Math.max(light, 0.55));
+    }
+    // o rosto inteiro censurado
+    const look = apply(HR, [0,0,1]), eye = place(HP, HR, [0,0.13,0.14]);
+    if (Math.hypot(eye[0], eye[2]) < 40 && -(look[0]*eye[0] + look[2]*eye[2])/(Math.hypot(eye[0], eye[2])||1) > -0.25) world.censor.push({ p:eye, w:0.19, h:0.15 });
+  }
+  plain(); gl.uniform1f(u.uLight, light);
 }
 
 /* ---------- Desenho ---------- */
@@ -3697,7 +5076,13 @@ function tuftAt(i, j){
   if (BUNKERS.some(([bx,bz]) => Math.abs(delta(x-bx)) < 3.1 && delta(z-bz) > -1 && delta(z-bz) < 5.2)) return null;
   return { key:a*N+b, x, z, s:0.55 + r()*0.65, ph:r()*6.28, turn:r()*3.14 };
 }
+// o que fica colado numa superfície ganha prioridade na profundidade (evita texturas brigando)
+const RANK = { floor:1, door:2, wood:0, cloth:3, clockface:3, safedoor:3, iron:4, brass:5, keys:4, beige:2, enamel:2, screen:5, lamp:4, armor:0, concrete:0, stone:0,
+  metal:1, window:2, white:3, plate:3, valve:4, lava:2 };
+let lastRank = -1;
 function drawArray(vbo, n, tex, mode=gl.TRIANGLES){
+  const rk = RANK[tex] || 0;
+  if (rk !== lastRank && mesh.u.uBias){ lastRank = rk; gl.uniform1f(mesh.u.uBias, rk*0.000012); }
   gl.bindBuffer(gl.ARRAY_BUFFER, vbo);
   gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 24, 0);
   gl.vertexAttribPointer(1, 2, gl.FLOAT, false, 24, 12);
@@ -3736,27 +5121,29 @@ function drawTufts(){
     for (let q=0;q<2;q++) card(burnt ? stubble : list, x,0,z, t.s*0.75, t.s*tall, t.turn + q*1.57, 0.95,
       lx*t.s*(burnt ? 0.3 : 1), lz*t.s*(burnt ? 0.3 : 1));
   }
+  const frost = more.snow || 0;
+  gl.uniform3f(mesh.u.uTint, 1 + frost*0.9, 1 + frost*1.1, 1 + frost*1.9);
   drawDynamic(list, "tuft");
   gl.uniform3f(mesh.u.uTint, 0.24, 0.17, 0.14);
   drawDynamic(stubble, "tuft");
   gl.uniform3f(mesh.u.uTint, 1,1,1);
 }
-function drawFunnel(){
-  const T = tornado, bx = delta(T.x - cam.x), bz = delta(T.z - cam.z);
-  const H = 34, RINGS = 22, SEG = 14;
+function drawFunnel(T){
+  const bx = delta(T.x - cam.x), bz = delta(T.z - cam.z), big = bigness(T), blaze = T.kind === "fogo";
+  const H = big > 1 ? 70 : 34, RINGS = 22, SEG = big > 1 ? 22 : 14;
   const bottom = (1 - smooth((T.t-6)/12))*H*0.95 + (T.end !== null ? smooth((T.t-T.end)/9)*H : 0);
   const appear = smooth((T.t-5)/5) * (T.end !== null ? 1 - smooth((T.t-T.end-6)/4) : 1);
-  const vis = fadeFar(Math.hypot(bx,bz));
+  const vis = big > 1 ? clamp((150 - Math.hypot(bx,bz))/40) : fadeFar(Math.hypot(bx,bz));
   if (appear <= 0 || vis <= 0) return;
   const u = mesh.u;
   gl.uniform3f(u.uPos, 0,0,0);
-  gl.uniform3f(u.uFogRange, 14, 48, 0.96);
+  gl.uniform3f(u.uFogRange, big > 1 ? 30 : 14, big > 1 ? 130 : 48, big > 1 ? 0.8 : blaze ? 0.5 : 0.96);
   for (const [scale, alpha, spin, light] of [[1, 1, 1.5, 1.05], [1.35, 0.6, 2.3, 0.75], [2.0, 0.22, 1.0, 0.85]]){
     const list = [];
     const vert = (i,k) => {
       const f = i/RINGS, h = bottom + (H-bottom)*f, s = sway(h), a = k/SEG*Math.PI*2;
       const flare = 1 + 0.7*Math.max(0, 1 - h/2.5)*(scale > 1 ? 1 : 0.2);
-      const r = funnelR(h)*scale*flare*(1 + Math.sin(a*3 + h*0.8 - game.time*7)*0.09);
+      const r = funnelR(h)*big*scale*flare*(1 + Math.sin(a*3 + h*0.8 - game.time*7)*0.09);
       const fade = clamp((1-f)*2.2)*0.5;           // some nas nuvens
       return [bx + s[0] + Math.cos(a)*r, h, bz + s[1] + Math.sin(a)*r,
               k/SEG*3 - game.time*spin*0.55 + h*0.045, h*0.12 - game.time*0.35, fade*appear];
@@ -3766,7 +5153,8 @@ function drawFunnel(){
       list.push(...a,...b,...c, ...a,...c,...d);
     }
     gl.uniform1f(u.uAlpha, -alpha*vis);
-    gl.uniform3f(u.uTint, light*1.04, light, light*0.95);
+    if (blaze){ gl.uniform1f(u.uLight, 1.1); gl.uniform3f(u.uTint, light*2.6, light*1.0, light*0.22); }
+    else gl.uniform3f(u.uTint, light*1.04, light, light*0.95);
     drawDynamic(list, "funnel");
   }
   // terra e detritos girando
@@ -3777,11 +5165,13 @@ function drawFunnel(){
     const q = (i*0.6180339)%1, q2 = (i*0.7548776)%1;
     const h = i < 100 ? q*q*3.5 : ((q + t*(0.05 + q2*0.1))%1)*20;
     if (h < bottom - 1 && i >= 100) continue;
-    const a = t*(1.5 + q2*2.5) + i*2.4, r = funnelR(h)*(1.1 + q2*1.4) + (h < 2 ? q2*2.5 : 0), s = sway(h);
-    const size = (0.12 + q2*0.4)*T.power;
+    const a = t*(1.5 + q2*2.5)/Math.sqrt(big) + i*2.4, r = funnelR(h)*big*(1.1 + q2*1.4) + (h < 2 ? q2*2.5 : 0), s = sway(h);
+    const size = (0.12 + q2*0.4)*T.power*(blaze ? 2.6 : Math.sqrt(big));
     card(dirt, bx+s[0]+Math.cos(a)*r, h, bz+s[1]+Math.sin(a)*r, size, size, a*3, 0.9, Math.sin(a*2)*size*0.4);
   }
-  drawDynamic(dirt, "dirt");
+  if (blaze) gl.uniform3f(u.uTint, 1,1,1);
+  drawDynamic(dirt, blaze ? "fire" + (Math.floor(t*12)&3) : "dirt");
+  if (T !== tornado) return;
   const grass = [];
   for (const f of flyers){
     const s = sway(f.y), x = bx+s[0]+Math.cos(f.a)*f.r, z = bz+s[1]+Math.sin(f.a)*f.r;
@@ -3789,14 +5179,15 @@ function drawFunnel(){
   }
   drawDynamic(grass, "tuft");
 }
-const drops = Array.from({length:520}, () => [rand(-9,9), rand(0,8), rand(-9,9), rand(11,15)]);
+const drops = Array.from({length:900}, () => [rand(-9,9), rand(0,8), rand(-9,9), rand(11,15)]);
 let rainLast = null;
 function drawRain(dt){
   const amount = player.under ? 0 : smooth((game.storm-0.25)/0.75);
   const move = rainLast ? [delta(cam.x - rainLast[0]), delta(cam.z - rainLast[1])] : [0,0];
   rainLast = [cam.x, cam.z];
   if (amount <= 0) return;
-  const list = [], n = Math.floor(drops.length*amount), base = Math.max(0, cam.y - 3);
+  const kind = rainKind(), heavy = tornado && tornado.kind === "tubarao" ? 900 : kind === "granizo" ? 130 : 520;
+  const list = [], n = Math.floor(heavy*amount), base = Math.max(0, cam.y - 3);
   for (let i=0;i<n;i++){
     const d = drops[i];
     d[0] -= move[0] - 2.5*dt; d[2] -= move[1] - 1*dt; d[1] -= d[3]*dt;
@@ -3807,7 +5198,7 @@ function drawRain(dt){
     list.push(d[0],y,d[2], 0,0,1,  d[0]-0.09, y+0.48, d[2]-0.035, 0,0,1);
   }
   gl.uniform3f(mesh.u.uPos, 0,0,0);
-  gl.uniform3f(mesh.u.uTint, 0.52, 0.58, 0.66);
+  gl.uniform3fv(mesh.u.uTint, kind === "acida" ? [0.35, 1.0, 0.18] : [0.52, 0.58, 0.66]);
   gl.uniform3f(mesh.u.uFogRange, 3, 14, 0.8);
   gl.uniform1f(mesh.u.uAlpha, 0.75);
   drawDynamic(list, "white", gl.LINES);
@@ -3891,6 +5282,7 @@ function render(dt){
   gl.uniform4fv(sky.u.uSkyTint, air.sky);
   gl.uniform3fv(sky.u.uOrb, air.orb);
   gl.uniform4fv(sky.u.uOrbColor, air.orbColor);
+  gl.uniform1f(sky.u.uSmile, air.smile);
   gl.uniform1f(sky.u.uOrbSize, air.orbSize);
   gl.drawArrays(gl.TRIANGLES, 0, 3);
 
@@ -3927,6 +5319,7 @@ function render(dt){
   gl.activeTexture(gl.TEXTURE0);
   gl.uniform1i(ground.u.uCrackTex, 3);
   gl.uniform1f(ground.u.uCrack, world.crack);
+  gl.uniform1f(ground.u.uSnow, more.snow || 0);
   const holes = new Float32Array(12);
   world.holes.forEach((h,i) => holes.set([delta(h.x-cam.x), delta(h.z-cam.z), h.r, h.seed], i*4));
   gl.uniform4fv(ground.u["uHoles[0]"], holes);
@@ -3938,7 +5331,7 @@ function render(dt){
 
   // modelos
   attributes(3);
-  gl.useProgram(mesh.p);
+  gl.useProgram(mesh.p); lastRank = -1;
   const u = mesh.u;
   gl.uniformMatrix4fv(u.uVP, false, vp);
   gl.uniform2f(u.uSnap, W*0.5, H*0.5);
@@ -3982,15 +5375,22 @@ function render(dt){
     drawArray(keyVbo, key.n, "brass");
     gl.uniform1f(u.uLight, light); gl.uniform3f(u.uTint, 1,1,1); gl.uniform3f(u.uPos, 0,0,0);
   }
+  drawVolcano(fogA, fogB, light);
   drawBunkers(light, fog, fogA, fogB);
   drawWorld(light, fogA, fogB);
   drawCreatures(light);
+  drawSquad(light);
+  drawClocks(light);
+  drawSupply(light);
+  drawHazards(light, fogA, fogB);
   mpDraw(light, fogA, fogB);
   drawTufts();
   drawFire(light, fogA, fogB);
   drawDust(dt, fogA, fogB);
   drawFlood(fogA, fogB);
-  if (tornado) drawFunnel();
+  if (tornado) drawFunnel(tornado);
+  if (twin) drawFunnel(twin);
+  plain(); gl.uniform1f(u.uLight, light);
   if (wave) drawWave(light);
   drawRain(dt);
   drawBolts(light);
@@ -4013,6 +5413,7 @@ function render(dt){
   gl.uniform1f(post.u.uBlood, game.blood);
   gl.uniform1f(post.u.uBlack, game.black);
   gl.uniform1f(post.u.uWater, game.water);
+  gl.uniform1f(post.u.uLava, game.lava || 0);
   gl.uniform1f(post.u.uFire, game.glow);
   gl.uniform2f(post.u.uRes, W, H);
   gl.uniform1f(post.u.uScare, scareLevel());
@@ -4020,12 +5421,14 @@ function render(dt){
 }
 
 /* ================= MULTIPLAYER (Firebase) ================= */
-const MP = { on:false, menu:true, ready:false, busy:false, id:null, seed:0, t0:0, k:0, sched:[], remotes:new Map(), names:new Map(), sendT:0, last:"", rooms:[], shown:-1 };
+const MP = { on:false, menu:true, ready:false, busy:false, id:null, seed:0, t0:0, k:0, sched:[], remotes:new Map(), names:new Map(), sendT:0, last:"", rooms:[], shown:-1, live:false, q:[], ps:null, pcT:0, spawnN:0 };
 const mpEl = id => document.getElementById(id);
 const mulberry = a => () => { a |= 0; a = a + 0x6D2B79F5 | 0; let t = Math.imul(a ^ a >>> 15, 1 | a); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0)/4294967296; };
 const mpHash = s => { let h = 2166136261; for (let i=0;i<s.length;i++) h = Math.imul(h ^ s.charCodeAt(i), 16777619); return h >>> 0; };
 const mpClock = () => ((NET.now() - MP.t0)/1000 + 30) % (DAY + NIGHT);
-const mpDayRand = () => mulberry(MP.seed + Math.floor(((NET.now() - MP.t0)/1000 + 30)/(DAY + NIGHT)))();
+const mpDayIdx = () => Math.floor(((NET.now() - MP.t0)/1000 + 30)/(DAY + NIGHT));
+const mpDayRand = () => mulberry(MP.seed + mpDayIdx())();
+const mpSeeded = (seed, fn) => { if (!seed) return fn(); const sv = Math.random; Math.random = mulberry(seed); try { return fn(); } finally { Math.random = sv; } };
 const NET = new Proxy({}, { get:(_, k) => window.MPNet[k] });
 
 // calendário de desastres: igual para todos da sala (mesma semente e mesmo relógio do servidor)
@@ -4033,7 +5436,7 @@ function mpSchedule(seed){
   const R = mulberry(seed), out = []; let t = 60 + R()*40, bag = [];
   for (let i=0;i<300;i++){
     if (!bag.length) bag = [...NAMES].sort(() => R() - 0.5);
-    out.push({ at:t, type:bag.pop(), seed:Math.floor(R()*2147483647), ax:R()*50 - 25, az:R()*50 - 25, yaw:R()*6.28 });
+    out.push({ at:t, type:R() < SPECIAL_CHANCE ? "militar" : bag.pop(), seed:Math.floor(R()*2147483647), ax:R()*50 - 25, az:R()*50 - 25, yaw:R()*6.28 });
     t += 170 + R()*90;
   }
   return out;
@@ -4071,15 +5474,17 @@ function mpShowMenu(msg){
 }
 function mpEnter(info){
   Object.assign(MP, { on:true, id:info.id, seed:info.seed, t0:info.t0, k:0, sched:mpSchedule(info.seed), last:"", sendT:0 });
-  MP.remotes.clear();
+  MP.remotes.clear(); MP.live = false; MP.q.length = 0; MP.ps = new Int8Array(pieces.length); MP.pcT = 0;
   resetGame();
+  mpSeeded(info.seed, () => { hideKey(); resetRadio(); });      // a chave e o rádio ficam no mesmo lugar para todos
   player.x = rand(-3,3); player.z = rand(-3,3);
+  MP.live = true; MP.q.splice(0).forEach(f => f());
   MP.menu = false; mpEl("mp").style.display = "none"; mpEl("mpHud").style.display = "flex";
   startAudio(); keepAwake();
 }
 function mpLeave(msg){
   if (MP.on) { try { NET.leave(); } catch(_) {} }
-  MP.on = false; MP.remotes.clear(); MP.names.clear();
+  MP.on = false; MP.live = false; MP.remotes.clear(); MP.names.clear();
   resetGame(); game.black = 0;
   mpShowMenu(msg);
 }
@@ -4118,7 +5523,20 @@ async function mpBoot(){
         r.t = d;
       },
       name:(uid, n) => MP.names.set(uid, n),
-      door:(i, v) => { const d = swings[i]; if (d && d.target !== v){ d.target = v; sfx.door(v > 0); } }
+      door:(i, v) => mpApply(() => { const d = swings[i]; if (!d) return; const l = v >= 50, t = l ? v - 100 : v;
+        if (d.locked && !l){ d.locked = false; sfx.unlock(); }
+        if (d.target !== t){ d.target = t; sfx.door(t > 0); } }),
+      flag:(k, v) => mpApply(() => {
+        if (k === "key" && !key.taken) key.taken = true;
+        else if (k === "box" && v){ supply.box = null; supply.phase = "done"; game.safeKey = true; }
+        else if (k === "spawn" && v && v.n !== MP.spawnN && NET.now() - v.t < 8000) spawnDisaster(v.type, v.variant, v);
+        else if (k === "supply" && v && supply.phase === "none" && !game.safeKey && NET.now() - v.t < 20000){
+          radio.bunker = bunkers[v.b] || null; supply.seed = v.s; clearDisasters(); supply.phase = "chaos"; supply.t = 0; supply.step = 0;
+        } }),
+      bunker:(i, v) => mpApply(() => { const b = bunkers[i]; if (!b) return; if (v & 1) b.unlocked = true;
+        if ((v & 2) && b.phase === "closed"){ b.phase = "unwind"; b.t = 0; b.click = 0; }
+        else if (!(v & 2) && b.phase === "open"){ b.phase = "closing"; b.t = 0; b.click = 0; } }),
+      piece:(i, d) => mpApply(() => mpPiece(i, d))
     };
     N.watchLobby(list => { MP.rooms = list; mpRenderRooms(); });
     MP.ready = true; mpBusy(false);
@@ -4127,7 +5545,43 @@ async function mpBoot(){
 window.MPNet ? mpBoot() : addEventListener("mpnet", mpBoot, { once:true });
 setTimeout(() => { if (!window.MPNet) mpEl("mpList").innerHTML = `<div class="none">Não foi possível carregar o Firebase (sem internet?).</div>`; }, 8000);
 
-function mpDoor(d){ if (MP.on) NET.sendDoor(swings.indexOf(d), d.target > 0 ? 1.75 : 0); }
+const mpApply = f => MP.live ? f() : MP.q.push(f);
+function mpDoor(d){ if (MP.on) NET.sendDoor(swings.indexOf(d), (d.target > 0 ? 1.75 : 0) + (d.locked ? 100 : 0)); }
+function mpFlag(k, v){ if (MP.on) NET.sendFlag(k, v); }
+function mpBunker(b){ if (MP.on) NET.sendBunker(bunkers.indexOf(b), (b.unlocked ? 1 : 0) | (b.phase === "unwind" || b.phase === "opening" || b.phase === "open" ? 2 : 0)); }
+function mpSupply(){
+  if (!MP.on) return;
+  supply.seed = 1 + Math.floor(Math.random()*2147483646);
+  NET.sendFlag("supply", { b:bunkers.indexOf(radio.bunker), s:supply.seed, t:NET.now() });
+}
+// peças destruídas (casas, cercas, móveis): quem vê primeiro avisa, o resto aplica; reconstruções também
+function mpPieces(dt){
+  if ((MP.pcT -= dt) > 0) return;
+  MP.pcT = 0.4;
+  const out = {}, q = v => Math.round(v*100)/100; let n = 0;
+  for (let i=0;i<pieces.length;i++){
+    const p = pieces[i], c = p.state === "ok" ? 0 : p.state === "down" ? 1 : p.state === "burnt" ? 2 : -1;
+    if (c < 0 || c === MP.ps[i]) continue;
+    MP.ps[i] = c; n++;
+    out[i] = c ? { s:c, x:q(p.x), y:q(p.y), z:q(p.z), a:q(p.rx), b:q(p.ry), c:q(p.rz), u:q(p.stub), h:q(p.char) } : null;
+  }
+  if (n) NET.sendPieces(out);
+}
+function mpPiece(i, d){
+  const p = pieces[i]; if (!p) return;
+  if (d){
+    if (p.state === "ok"){
+      p.state = d.s === 2 ? "burnt" : "down"; p.x = wrap(d.x); p.y = d.y; p.z = wrap(d.z);
+      p.rx = d.a; p.ry = d.b; p.rz = d.c; p.stub = d.u; p.char = d.h; p.fire = null;
+    }
+    MP.ps[i] = d.s;
+  } else if (p.state === "down" || p.state === "burnt"){
+    if (Math.hypot(delta(player.x - p.x), delta(player.z - p.z)) > 30){
+      resetPiece(p); MP.ps[i] = 0;
+      for (const dr of swings) if (dr.piece === p) dr.angle = dr.target = 0;
+    } else MP.ps[i] = p.state === "down" ? 1 : 2;       // está perto: o mundo daqui se refaz sozinho depois
+  } else MP.ps[i] = 0;
+}
 
 /* ---------- rede: envio e suavização ---------- */
 function mpSend(dt){
@@ -4143,7 +5597,7 @@ function mpSend(dt){
 function mpTick(dt){
   if (!MP.on) return;
   game.next = 1e9;            // quem manda nos desastres é o calendário da sala
-  mpDirector(); mpSend(dt);
+  mpDirector(); mpSend(dt); mpPieces(dt);
   const k = 1 - Math.exp(-dt*12);
   for (const r of MP.remotes.values()){
     const d = r.t; if (!d) continue;
@@ -4266,6 +5720,64 @@ function mpTags(){
   for (; i < box.children.length; i++) box.children[i].style.display = "none";
 }
 
+/* ================= MENU SECRETO DE DESASTRES ================= */
+// libera com 100 cliques seguidos na tela (parou por mais de 2 s, a contagem volta a zero)
+function spawnDisaster(type, variant, o){
+  if (game.mode !== "alive") return;
+  if (event) clearDisasters();
+  const sv = Math.random, p0 = [player.x, player.z, player.yaw];
+  FORCE = { type, v:variant || null };
+  if (o){ Math.random = mulberry(o.seed); player.x = wrap(o.ax); player.z = wrap(o.az); player.yaw = o.yaw; }   // mesmo lugar para todos
+  try { startEvent(type); } finally { Math.random = sv; FORCE = null; if (o){ player.x = p0[0]; player.z = p0[1]; player.yaw = p0[2]; } }
+}
+(function(){
+  const DIS = [["chuva","Chuva",[["acida","Ácida"],["granizo","Granizo"]]], ["tornado","Tornado",[["fogo","Fogo"],["tubarao","Tubarão"],["duplo","Duplo"],["hiper","Hiper"]]],
+    ["poeira","Poeira",[["neve","Neve"]]], ["terremoto","Terremoto",[]], ["incendio","Incêndio",[]], ["meteoros","Meteoros",[]], ["fumaca","Fumaça",[]], ["calor","Calor",[]],
+    ["cratera","Cratera",[]], ["enchente","Enchente",[]], ["geiser","Gêiser",[]], ["erupcao","Erupção",[]], ["tsunami","Tsunami",[["lava","Lava"]]], ["militar","Excursão militar",[]]];
+  const st = document.createElement("style");
+  st.textContent = `#dbgBtn, #dbg { font-family:"Courier New",monospace; }
+  #dbgBtn { position:fixed; top:6px; left:6px; z-index:6; display:none; padding:6px 10px; font:bold 13px "Courier New",monospace; background:#c9a23c; color:#101211; border:0; border-radius:0; cursor:pointer; }
+  #dbg { touch-action:pan-y; position:fixed; inset:0; z-index:12; display:none; align-items:center; justify-content:center; background:rgba(12,14,14,.6); cursor:default; }
+  #dbg .box { width:min(92vw,420px); max-height:88vh; overflow:auto; box-sizing:border-box; padding:14px 64px 48px 14px; background:linear-gradient(to left, #262a28 50px, #1b1e1d 50px) local; border:3px solid #8b918d; color:#d8dcd6;
+    overflow-y:scroll; touch-action:pan-y; overscroll-behavior:contain; -webkit-overflow-scrolling:touch; }
+  #dbg h2 { margin:0 0 10px; font-size:18px; letter-spacing:3px; text-align:center; color:#e8ebe4; }
+  #dbg .row { display:flex; flex-wrap:wrap; align-items:center; gap:6px; padding:6px 0; border-bottom:1px solid #3a3f3c; }
+  #dbg .row span { flex:1 0 100%; font-size:14px; }
+  #dbg button { font:bold 13px "Courier New",monospace; padding:8px 10px; background:#8b918d; color:#101211; border:0; border-radius:0; cursor:pointer; }
+  #dbg button.v { background:#5c625f; color:#e8ebe4; }
+  #dbg button.close { width:100%; margin-top:10px; background:transparent; color:#8b918d; border:2px solid #5c625f; }
+  #dbgToast { position:fixed; left:50%; top:14%; transform:translateX(-50%); z-index:13; display:none; padding:8px 14px; background:#1b1e1d; border:2px solid #c9a23c; color:#e8ebe4; font:bold 14px "Courier New",monospace; }`;
+  document.head.appendChild(st);
+  const btn = document.createElement("button"); btn.id = "dbgBtn"; btn.textContent = "☰ Desastres";
+  const pan = document.createElement("div"); pan.id = "dbg";
+  pan.innerHTML = `<div class="box"><h2>DESASTRES</h2>${DIS.map(([id, nm, vs]) => `<div class="row"><span>${nm}</span><button data-t="${id}">Normal</button>${vs.map(([v, vn]) => `<button class="v" data-t="${id}" data-v="${v}">${vn}</button>`).join("")}</div>`).join("")}<button class="close">Fechar</button></div>`;
+  const toast = document.createElement("div"); toast.id = "dbgToast";
+  document.body.append(btn, pan, toast);
+  const say = t => { toast.textContent = t; toast.style.display = "block"; clearTimeout(say.k); say.k = setTimeout(() => toast.style.display = "none", 2200); };
+  const open = on => { pan.style.display = on ? "flex" : "none"; if (on && document.exitPointerLock) document.exitPointerLock(); };
+  btn.onclick = () => open(true);
+  pan.querySelector(".close").onclick = () => open(false);
+  pan.onclick = e => {
+    if (e.target === pan) return open(false);
+    const t = e.target.dataset && e.target.dataset.t; if (!t) return;
+    const variant = e.target.dataset.v || null;
+    if (game.mode !== "alive"){ say("Só dá para invocar com o personagem vivo."); return; }
+    if (MP.on){
+      const o = { n:1 + Math.floor(Math.random()*2147483646), type:t, variant, seed:1 + Math.floor(Math.random()*2147483646), ax:player.x, az:player.z, yaw:player.yaw, t:NET.now() };
+      MP.spawnN = o.n; NET.sendFlag("spawn", o);
+      spawnDisaster(t, variant, o);
+    } else spawnDisaster(t, variant);
+    open(false);
+  };
+  let n = 0, lastT = 0, unlocked = false;
+  addEventListener("pointerdown", e => {
+    if (unlocked || MP.menu) return;
+    const now = performance.now();
+    n = now - lastT > 2000 ? 1 : n + 1; lastT = now;
+    if (n >= 100){ unlocked = true; btn.style.display = "block"; say("Menu de desastres liberado"); }
+  }, true);
+})();
+
 let last = null;
 function frame(ms){
   const real = last === null ? 0 : Math.max(0, (ms - last)/1000);
@@ -4300,7 +5812,7 @@ const FIREBASE_CONFIG = {
 /* ======================================================== */
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-app.js";
 import { getAuth, signInAnonymously } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-auth.js";
-import { getDatabase, ref, set, get, remove, push, onValue, onChildAdded, onChildChanged, onChildRemoved, onDisconnect, serverTimestamp }
+import { getDatabase, ref, set, get, remove, push, onValue, onChildAdded, onChildChanged, onChildRemoved, onDisconnect, serverTimestamp, update }
   from "https://www.gstatic.com/firebasejs/10.14.1/firebase-database.js";
 
 const MAX = 8;
@@ -4351,6 +5863,12 @@ N.join = async (id, player) => {
   subs.push(onChildAdded(base, pl), onChildChanged(base, pl), onChildRemoved(base, s => N.on.player(s.key, null)));
   const nm = s => N.on.name(s.key, s.val());
   subs.push(onChildAdded(ref(db, "members/" + id), nm), onChildChanged(ref(db, "members/" + id), nm));
+  const fl = s => N.on.flag(s.key, s.val());
+  subs.push(onChildAdded(ref(db, "flags/" + id), fl), onChildChanged(ref(db, "flags/" + id), fl));
+  const bk = s => N.on.bunker(+s.key, s.val());
+  subs.push(onChildAdded(ref(db, "bk/" + id), bk), onChildChanged(ref(db, "bk/" + id), bk));
+  const pc = s => N.on.piece(+s.key, s.val());
+  subs.push(onChildAdded(ref(db, "pcs/" + id), pc), onChildChanged(ref(db, "pcs/" + id), pc), onChildRemoved(ref(db, "pcs/" + id), s => N.on.piece(+s.key, null)));
   const dr = s => N.on.door(+s.key, s.val());
   subs.push(onChildAdded(ref(db, "doors/" + id), dr), onChildChanged(ref(db, "doors/" + id), dr));
   room = { id, mref, sref, subs };
@@ -4359,6 +5877,9 @@ N.join = async (id, player) => {
 
 N.sendState = o => { if (room) set(room.sref, o).catch(() => {}); };
 N.sendDoor = (i, v) => { if (room) set(ref(db, `doors/${room.id}/${i}`), v).catch(() => {}); };
+N.sendFlag = (k, v) => { if (room) set(ref(db, `flags/${room.id}/${k}`), v).catch(() => {}); };
+N.sendBunker = (i, v) => { if (room) set(ref(db, `bk/${room.id}/${i}`), v).catch(() => {}); };
+N.sendPieces = o => { if (room) update(ref(db, `pcs/${room.id}`), o).catch(() => {}); };
 
 N.leave = async () => {
   if (!room) return;
@@ -4367,7 +5888,7 @@ N.leave = async () => {
   onDisconnect(r.mref).cancel(); onDisconnect(r.sref).cancel();
   await Promise.all([remove(r.sref), remove(r.mref)]).catch(() => {});
   const left = (await get(ref(db, "members/" + r.id)).catch(() => null));
-  if (left && !left.exists()) { remove(ref(db, "lobby/" + r.id)).catch(() => {}); remove(ref(db, "doors/" + r.id)).catch(() => {}); }
+  if (left && !left.exists()) { remove(ref(db, "lobby/" + r.id)).catch(() => {}); remove(ref(db, "doors/" + r.id)).catch(() => {}); remove(ref(db, "flags/" + r.id)).catch(() => {}); remove(ref(db, "bk/" + r.id)).catch(() => {}); remove(ref(db, "pcs/" + r.id)).catch(() => {}); }
 };
 
 window.MPNet = N;
