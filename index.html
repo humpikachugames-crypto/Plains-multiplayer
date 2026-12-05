@@ -67,8 +67,10 @@ const FOG = [0.49, 0.51, 0.50];
 const STORM_FOG = [0.19, 0.21, 0.23];
 const EVENT_FIRST = [90, 150];   // segundos até o primeiro desastre (mín, máx)
 const EVENT_NEXT  = [90, 180];   // calmaria entre desastres
-const TESTE = "";                // para testar: "chuva", "tornado", "poeira", "terremoto", "tsunami", "incendio", "meteoros", "fumaca", "calor", "cratera", "enchente", "geiser", "erupcao", "militar", "noite", "luasangue", "redemoinho", "neve", "massa", "estelar", "astros", "buraco"; variantes: "tornado:fogo|tubarao|duplo|hiper", "chuva:acida|granizo", "tsunami:lava|tsu|tyxima", "meteoros:bombas", "geiser:magma", "militar:mafia", "poeira:neve", "luasangue:sorridente"
+const TESTE = "";                // para testar: "chuva", "tornado", "poeira", "terremoto", "tsunami", "incendio", "meteoros", "fumaca", "calor", "cratera", "enchente", "geiser", "erupcao", "militar", "noite", "luasangue", "redemoinho", "neve", "massa", "estelar", "astros", "buraco", "caos", "seguranca"; variantes: "tornado:fogo|tubarao|duplo|hiper", "chuva:acida|granizo", "tsunami:lava|tsu|tyxima", "meteoros:bombas", "geiser:magma", "militar:mafia", "poeira:neve", "luasangue:sorridente"
 const [TESTE_TIPO, TESTE_VAR] = TESTE.split(":");
+// teste da fuga: "pc" (dentro da casa do segurança, destrancada, sentado no computador a 100% só faltando confirmar), "cena" (cutscene da escotilha), "corrida" (já correndo, escotilha aberta, de longe) ou "fim" (perto da escotilha, para ver o final). "" desliga. Também vale pela URL: ?fuga=fim
+const TESTE_FUGA = "";
 const REBUILD = 180;             // segundos que uma casa fica destruída
 const IDLE_LIMIT = 600;             // 10 minutos parado = tontura
 const STEP_LEN = 0.72, RUN_LEN = 1.15;
@@ -607,13 +609,16 @@ const HOUSE_PLANS = [
     furniture(f){
       f.bed(-2.8,0.0, -1.78,2.2); f.nightstand(-1.7,1.72); f.fridge(-1.1,1.55);
       f.desk(0.35,1.5, 1.95,2.18); f.chair(0.92,0.75,"front"); f.rug(-0.8,-1.2, 1.6,0.4);
-    } }
+    } },
+  // casa do segurança: reforçada, com mapa na parede e o computador do portão
+  { x:110, z:62, hw:3.8, hd:2.8, dx:-1.4, safe:true, guard:true, clock:-2.6,
+    furniture(f){ guardFurniture(f); } }
 ];
 const houses = [], yards = [], swings = [];   // swings = tudo que abre e fecha (portas e portões)
 const key = { x:0, y:0, z:0, house:null, stand:null, taken:false, gpu:null };
 
 function buildHouse(plan){
-  const h = { plan, safe:!!plan.safe, x:plan.x, z:plan.z, hw:plan.hw, hd:plan.hd, pieces:[], intact:true, stand:null,
+  const h = { plan, safe:!!plan.safe, guard:!!plan.guard, x:plan.x, z:plan.z, hw:plan.hw, hd:plan.hd, pieces:[], intact:true, stand:null,
     door:{ piece:null, angle:0, target:0, x:plan.x + plan.dx - (plan.door2 ? 1.0 : 0.55), z:plan.z - plan.hd } };
   const DW = plan.door2 ? 2.0 : 1.1;
   houses.push(h);
@@ -947,6 +952,7 @@ function furnish(h, add, plan){
       box(g("iron"), x0,0.7,z0-0.012, x1,0.715,z0);
       for (const [lo,hi] of [[0.76,0.92],[0.34,0.62]]) box(g("iron"), x0+0.07,lo,z0-0.05, x0+0.11,hi,z0);
     }, {kind:"metal"}); },
+    thing, add, cx, cz, Y, legs, h,
     chimney(a,b){
       const RH = h.hd*0.66, y = 2.5 + RH*(1 - Math.abs(b)/h.hd);
       add(g => box(g("stone"), cx+a,y-0.15,cz+b, cx+a+0.5,y+1.15,cz+b+0.5), {kind:"stone"}, {upper:true});
@@ -999,6 +1005,7 @@ function buildWell(add){
 function buildWorld(){
   for (const [x,z] of BUNKERS) buildBunker(x,z);
   for (const plan of HOUSE_PLANS) buildHouse(plan);
+  buildHatch();
   hideKey();
 }
 
@@ -1288,6 +1295,7 @@ function interact(cx, cy){
   const aimed = test => test(0,0) || (free && test(nx,ny));
   if (aimed(keyHit)){ key.taken = true; sfx.key(); mpFlag("key", 1); return; }
   if (aimed(radioHit)){ toggleRadio(); return; }
+  if (aimed(pcHit)){ sitPC(); return; }
   if (aimed(itemHit)){ pickItem(); return; }
   if (aimed(boxHit)){ takeBox(); return; }
   const bunker = bunkerHit(0,0) || (free && bunkerHit(nx,ny));
@@ -1295,7 +1303,7 @@ function interact(cx, cy){
   const door = swings.find(d => aimed((x,y) => doorHit(x,y,d)));
   if (!door) return;
   if (door.locked){
-    if (!game.safeKey){ if (!(door.shake > 0)){ door.shake = 0.45; sfx.locked(); } return; }
+    if (!(door.piece.house && door.piece.house.guard ? game.guardKey : game.safeKey)){ if (!(door.shake > 0)){ door.shake = 0.45; sfx.locked(); } return; }
     door.locked = false; sfx.unlock();
   }
   if (door.target > 0){
@@ -1329,14 +1337,15 @@ canvas.addEventListener("pointermove", e => {
   t.far = Math.max(t.far, Math.hypot(e.clientX - t.sx, e.clientY - t.sy));
   if (t.corner){ if (t.far > 40 && !t.dropped){ t.dropped = true; dropItem(); } return; }
   if (document.pointerLockElement === canvas) return;
-  if (!t.move) look(e.clientX - t.x, e.clientY - t.y, 2.2 / Math.min(innerWidth, innerHeight));
+  if (pc.sit) pcMove(e.clientX - t.x, e.clientY - t.y);
+  else if (!t.move) look(e.clientX - t.x, e.clientY - t.y, 2.2 / Math.min(innerWidth, innerHeight));
   t.x = e.clientX; t.y = e.clientY;
 });
 canvas.addEventListener("pointerup", e => {
   const t = touches.get(e.pointerId);
   touches.delete(e.pointerId);
   startAudio();
-  if (t && !t.corner && t.far < 14 && performance.now() - t.at < 400) interact(e.clientX, e.clientY);
+  if (t && !t.corner && t.far < 14 && performance.now() - t.at < 400) tapHandler(e.clientX, e.clientY);
   const el = document.documentElement;
   if (e.pointerType === "touch" && !document.fullscreenElement && el.requestFullscreen){
     el.requestFullscreen({ navigationUI:"hide" }).catch(() => {});
@@ -1346,7 +1355,7 @@ function release(e){ touches.delete(e.pointerId); }
 canvas.addEventListener("pointercancel", release);
 canvas.addEventListener("lostpointercapture", release);
 document.addEventListener("mousemove", e => {
-  if (document.pointerLockElement === canvas) look(e.movementX, e.movementY, 0.0025);
+  if (document.pointerLockElement === canvas){ if (pc.sit) pcMove(e.movementX*2, e.movementY*2); else look(e.movementX, e.movementY, 0.0025); }
 });
 addEventListener("keydown", e => { keys.add(e.code); startAudio(); if (e.code === "KeyQ") dropItem(); });
 addEventListener("keyup", e => keys.delete(e.code));
@@ -2038,7 +2047,7 @@ function update(dt, real){
   game.time += dt; game.t += dt;
   game.flash = Math.max(0, game.flash - dt*4.5);
   updateBunkers(dt);
-  for (const door of swings) door.angle += clamp(door.target - door.angle, -dt*2.6, dt*2.6);
+  for (const door of swings) door.angle += clamp(door.target - door.angle, -dt*2.6*(door.slow || 1), dt*2.6*(door.slow || 1));
   checkHouses();
   if (!key.taken && key.stand.state !== "ok") key.y = FLOOR + 0.02;   // sem a mesinha, a chave cai no chão
   updateTornado(dt);
@@ -2046,10 +2055,11 @@ function update(dt, real){
   updateDisasters(dt);
   updateWorld(dt);
   updateRadio(dt);
-  updateItems(dt); updateScanner();
+  updateItems(dt); updateScanner(); updateGuard(dt); updateGun(dt);
 
   if (game.mode === "alive"){
-    if (!game.air) walk(dt);
+    if (pc.sit || pc.trans > 0) pcWalk(dt);
+    else if (!game.air) walk(dt);
     game.black = Math.max(0, game.black - dt*0.5);
     // parado por 10 minutos
     if (Math.hypot(delta(player.x-game.ax), delta(player.z-game.az)) > 2){
@@ -2067,7 +2077,9 @@ function update(dt, real){
     cam.y = EYE + rise + game.floor + (game.air ? Math.max(0, game.air.y) : 0);
     cam.yaw = player.yaw + Math.sin(t*0.53)*0.13*d;
     cam.pitch = player.pitch + Math.sin(t*0.81+1)*0.09*d;
+    cam.pitch += gun.kick*0.5;
     cam.roll = Math.sin(t*0.67)*0.28*d + Math.sin(game.phase*Math.PI)*0.0035*game.bob;
+    if (pc.cam && (pc.sit || pc.trans > 0)) Object.assign(cam, pc.cam);
     game.dark = playerSmoke()*0.5;
     if (tornado && !player.under){
       const dist = tornadoDist();
@@ -3137,6 +3149,7 @@ function resetWorld(){
   game.clock = TESTE_TIPO === "noite" || TESTE_TIPO === "luasangue" ? DAY - 8 : 30;
   resetVariants(); resetNew(); resetRadio(); resetItems(); squad = null; game.lava = 0; world.snowy = false;
   houses.forEach(h => { if (h.safe) h.door.locked = true; });
+  resetGuard();
   player.under = null; player.inRoom = false;
   bunkers.forEach(b => Object.assign(b, { angle:0, spin:0, phase:"closed", t:0, shake:0, unlocked:false, smoke:0 }));
   houses.forEach(h => { h.smoke = 0; h.bash = 0; }); yards.forEach(y => y.bash = 0); swings.forEach(d => d.shake = 0);
@@ -3885,7 +3898,7 @@ function initExtraGL(){
   extra.valve = mk(valveModel());
   extra.rock = mk(rockModel());
   extra.moonHead = mk(moonHeadModel());
-  initSupplyModels(); initVariantModels(); initSquadModels(); initItemModels();
+  initSupplyModels(); initVariantModels(); initSquadModels(); initItemModels(); initGunModels(); initGuardGL();
   const m = creatureModel();
   extra.creature = Object.fromEntries(Object.entries(m).map(([k,v]) => [k, mk(v)]));
   mpInitGL(mk);
@@ -3994,7 +4007,7 @@ function drawWorld(light, fogA, fogB){
 }
 
 // cores do ambiente conforme a hora e o clima
-function atmosphere(){ return atmoNew(atmosphere0()); }
+function atmosphere(){ return atmoGuard(atmoNew(atmosphere0())); }
 function atmosphere0(){
   const st = game.storm, du = game.dust, day = daylight(game.clock), night = 1 - day;
   const clear = world.clear*day, red = world.red, moon = world.moonLevel, ash = world.ashSky, smoke = playerSmoke();
@@ -4372,6 +4385,7 @@ const boxHit = (nx, ny) => {
 };
 function takeBox(){
   const B = supply.box; supply.box = null; supply.phase = "done"; mpFlag("box", NET.now());
+  if (supply.guard){ supply.guard = false; giveGuardKey(); return; }
   const hadKey = game.safeKey;
   if (!hadKey){ game.safeKey = true; sfx.key(); } else burst({ freq:1500, to:600, q:1, dur:0.15, gain:0.2 });
   // a chave só vem se você não tem; a máscara vem às vezes (sempre, se a chave não veio)
@@ -5036,7 +5050,7 @@ function shoot(m, dt){
 }
 function updateExcursion(dt){
   const S = squad;
-  if (!S) return;
+  if (!S || S.script) return;
   S.t += dt;
   if (S.mafia) mafiaMusic(S, dt);
   const V = S.van;
@@ -5336,7 +5350,7 @@ let hitItem = null;
 function resetItems(){
   inv.item = null; inv.show = 0; inv.oxy = 0; inv.lastKey = "";
   items.length = 0;
-  const s = houses.find(h => h.safe);
+  const s = houses.find(h => h.safe && !h.guard);
   if (s) items.push({ type:"scanner", x:s.x - 0.79, y:1.0, z:s.z + 1.86, rest:true, yaw:0.6, lie:true });
   const homes = houses.filter(h => !h.safe).sort(() => Math.random() - 0.5).slice(0, 2);
   for (const h of homes) items.push({ type:"mask", x:h.x + h.hw - 0.6, y:0.06, z:h.z + h.hd - 0.6, rest:true, yaw:rand(0,6.28), lie:true });
@@ -5426,7 +5440,8 @@ function itemHit(nx, ny){ hitItem = itemAt(nx, ny); return !!hitItem; }
 function pickItem(){
   const it = hitItem; hitItem = null;
   if (!it) return;
-  if (inv.item){ burst({ freq:300, q:2, dur:0.08, gain:0.12 }); return; }      // só uma coisa por vez
+  if (it.type === "gkey"){ items.splice(items.indexOf(it), 1); giveGuardKey(); return; }       // a chave não ocupa a mão
+  if (inv.item){ burst({ freq:300, q:2, dur:0.08, gain:0.12 }); return; }
   items.splice(items.indexOf(it), 1);
   inv.item = it.type; inv.show = 0;
   if (it.type === "mask") inv.oxy = MASK_AIR;
@@ -5567,6 +5582,11 @@ function drawItems(light){
     if (it.type === "scanner"){
       const q = [p[0], p[1] + 0.02, p[2]];
       model(more.scanBody, R, q, "iron"); model(more.scanScreen, R, q, "scanscreen");
+    } else if (it.type === "pistol"){
+      model(more.gunBody, rotation(it.yaw, 0, 1.5708), [p[0], p[1] + 0.03, p[2]], "iron", [0.6,0.62,0.68]);
+    } else if (it.type === "gkey"){
+      model(more.gkey, rotation(it.yaw,0,0), [p[0], p[1], p[2]], "brass", [1.3,1.2,0.9]);
+      model(more.gtag, rotation(it.yaw,0,0), [p[0], p[1], p[2]], "valve", [1.2,0.6,0.6]);
     } else {
       model(more.maskBody, rotation(it.yaw,0,0), [p[0], p[1], p[2]], "iron", [0.35,0.4,0.45]);
       model(more.maskGlass, rotation(it.yaw,0,0), [p[0], p[1], p[2]], "window", [1.5,1.8,1.9]);
@@ -5601,6 +5621,7 @@ function drawHand(light){
     gl.uniform3f(u.uTint, 0.5,1.3,1.5); gl.uniform1f(u.uAlpha, 0.16*s); drawDynamic(glass, "white");
     plain(); gl.uniform1f(u.uLight, light); return;
   }
+  if (inv.item === "pistol"){ drawGunHand(light, Math.max(light, 0.62)); return; }
   // scanner na mão direita, no canto de baixo
   const sway = Math.sin(inv.bob*1.6)*0.006, rise = (1 - s)*0.55, tilt = Math.sin(game.time*1.3)*0.01;
   const base = [0.3 + sway, -0.07 - rise + Math.abs(Math.cos(inv.bob*1.6))*0.006 + tilt, 0.5];
@@ -5618,7 +5639,7 @@ function drawHand(light){
 }
 const vtx = (p, uu, vv, sh) => [p[0], p[1], p[2], uu, vv, sh];
 /* ---------- Desastres novos, raros e variantes extras ---------- */
-const NEWTYPES = ["redemoinho","neve","massa","estelar","astros","buraco"];
+const NEWTYPES = ["redemoinho","neve","massa","estelar","astros","buraco","caos"];
 const underHidden = () => !!player.under && sealed(player.under);
 const fx = { dark:0, blood:0, dizzy:0 };
 const nd = {};
@@ -5629,12 +5650,13 @@ function resetNew(){
   fx.dark = fx.blood = fx.dizzy = 0; world.rare = null; world.eternal = false;
 }
 resetNew();
-const newBusy = () => (event && NEWTYPES.includes(event.type) && event.t < event.dur) || nd.devils.length || nd.snowAmt > 0.02 || nd.hot > 0.02 || nd.jets.length || nd.balls.length || nd.eternal || nd.est || nd.ast || nd.hole || nd.after > 0.02 || nd.trap;
+const newBusy = () => esc.ph === "run" || esc.ph === "end" || (event && NEWTYPES.includes(event.type) && event.t < event.dur) || nd.devils.length || nd.snowAmt > 0.02 || nd.hot > 0.02 || nd.jets.length || nd.balls.length || nd.eternal || nd.est || nd.ast || nd.hole || nd.after > 0.02 || nd.trap;
 const snowHold = () => (event && event.type === "neve" && event.t < event.dur) || nd.eternal;
 
 // sorteio: os raros aparecem em 5% dos desastres cada
 function rollType(draw){
   const r = Math.random();
+  if (r < 0.03 && game.time > 240) return "caos";
   if (r < 0.05) return "estelar";
   if (r < 0.10) return "buraco";
   if (r < 0.15 && !isNight() && game.clock < DAY - 90) return "astros";
@@ -5645,6 +5667,7 @@ const skyDir = () => atmosphere().orb;
 
 function startNew(type){
   event.dur = 1e9;
+  if (type === "caos") return startCaos();
   if (type === "redemoinho"){
     event.dur = rand(70,90);
     for (let i=0;i<14;i++) spawnDevil(true);
@@ -6156,6 +6179,718 @@ function drawRing(light){
   drawDynamic(sea, "sea"); gl.uniform3f(u.uTint, 1,1,1); drawDynamic(foam, "foam");
   gl.uniform1f(u.uAlpha, 1); gl.uniform1f(u.uLight, light);
 }
+/* ---------- Pistola: item único, tremendo, dois toques para atirar ---------- */
+const gun = { mag:10, res:10, rt:0, recoil:0, kick:0, flash:0, lastTap:0, pending:null, dry:0, fly:null, loaded:false };
+function resetGun(){
+  Object.assign(gun, { mag:10, res:10, rt:0, recoil:0, kick:0, flash:0, lastTap:0, dry:0, fly:null, loaded:false });
+  if (gun.pending){ clearTimeout(gun.pending); gun.pending = null; }
+}
+function initGunModels(){
+  const k = [1.1,0.8,0.9,0.75,1.2,0.5];
+  more.gunBody = mk(v => {
+    box(v, -0.016,0.0,-0.06, 0.016,0.042,0.2, k);                       // ferrolho
+    box(v, -0.014,-0.012,-0.04, 0.014,0.0,0.17, k);                     // armação
+    box(v, -0.013,-0.06,-0.066, 0.013,-0.012,-0.026, k);                // cabo (parte alta)
+    box(v, -0.013,-0.118,-0.078, 0.013,-0.06,-0.04, k);                 // cabo inclinado
+    box(v, -0.008,-0.04,0.022, 0.008,-0.03,0.078, k); box(v, -0.008,-0.04,0.07, 0.008,-0.012,0.08, k);   // guarda-mato
+    box(v, -0.004,-0.03,0.03, 0.004,-0.012,0.036, [1.6,1.2,1.2,1,1.7,1]);                                // gatilho
+    box(v, -0.004,0.042,0.17, 0.004,0.052,0.182, k); box(v, -0.011,0.042,-0.055, 0.011,0.052,-0.045, k);   // miras
+    box(v, -0.008,0.012,0.2, 0.008,0.032,0.236, k);                      // cano
+  });
+  more.gunMag = mk(v => { box(v, -0.011,-0.095,-0.026, 0.011,0.0,0.004, [1.2,0.9,1,0.85,1.3,0.6]); box(v, -0.012,-0.1,-0.028, 0.012,-0.092,0.006); });
+  const sk = [1.0,0.75,0.8,0.7,1.1,0.6], sh2 = [0.78,0.6,0.64,0.56,0.85,0.5], nail = [1.2,1.0,1.0,0.9,1.3,0.8];
+  // mão direita no cabo: dedos dão a volta na frente do cabo, indicador no gatilho, polegar na lateral esquerda
+  more.gunHand = mk(v => {
+    box(v, 0.014,-0.125,-0.08, 0.052,-0.015,-0.004, sk);                 // palma, lado direito do cabo
+    box(v, -0.012,-0.02,-0.115, 0.05,0.022,-0.045, sk);                  // costas da mão, atrás do ferrolho
+    box(v, 0.0,-0.13,-0.1, 0.05,-0.1,-0.04, sh2);                        // base da palma
+    for (let i=0;i<3;i++){ const y = -0.108 + i*0.03;                    // três dedos na frente do cabo
+      box(v, 0.012,y,-0.036, 0.05,y+0.027,-0.01, i%2 ? sk : sh2);
+      box(v, -0.03,y,-0.036, 0.014,y+0.026,-0.014, sk);
+      box(v, -0.036,y+0.002,-0.034, -0.026,y+0.024,-0.022, nail);        // pontas, no lado esquerdo
+    }
+    box(v, 0.014,-0.042,-0.012, 0.034,-0.016,0.034, sk);                 // indicador: base
+    box(v, 0.008,-0.038,0.02, 0.028,-0.018,0.062, sk);                   // indicador estendido
+    box(v, -0.006,-0.037,0.026, 0.016,-0.02,0.05, sh2);                  // ponta no gatilho
+    box(v, -0.032,-0.032,-0.075, -0.014,-0.006,0.03, sk);                // polegar na lateral esquerda
+    box(v, -0.03,-0.03,0.026, -0.016,-0.012,0.058, sk); box(v, -0.027,-0.012,0.03, -0.019,-0.006,0.05, nail);
+  });
+  more.gunLHand = mk(v => {
+    box(v, -0.05,-0.03,-0.03, 0.05,0.03,0.03, sk);
+    for (let i=0;i<4;i++){ const x = -0.042 + i*0.0235; box(v, x,0.03,-0.02, x+0.02,0.09,0.02, i%2 ? sk : sh2); box(v, x,0.085,-0.005, x+0.02,0.1,0.03, sk); }
+    box(v, 0.045,-0.02,-0.02, 0.09,0.02,0.03, sk); box(v, 0.075,0.0,-0.04, 0.095,0.06,0.0, sk);
+  });
+}
+
+function gunSound(){
+  if (!audio || audio.ctx.state !== "running") return;
+  if (audio.shot){ playBuffer(audio.shot, 1, 0.8, 0); playBuffer(audio.shot, 0.8, 0.5, 0, 0.004); }
+  if (audio.boom) playBuffer(audio.boom[0], 0.85, 1.15, 0);
+  burst({ freq:3400, to:900, q:1, dur:0.12, gain:0.55 });
+  burst({ type:"lowpass", freq:300, to:60, dur:0.5, gain:0.95, brown:true });
+  burst({ freq:1100, to:350, q:0.7, dur:0.9, gain:0.2, delay:0.12 });
+  burst({ freq:700, to:250, q:0.7, dur:1.2, gain:0.1, delay:0.3 });
+}
+const gunTip = () => {
+  const { right, up, fwd } = basis;
+  return [0,1,2].map(i => right[i]*0.17 + up[i]*-0.12 + fwd[i]*0.72).map((v,i) => v + [cam.x, cam.y, cam.z][i]);
+};
+function startReload(){
+  if (inv.item !== "pistol" || gun.rt > 0 || gun.res <= 0 || gun.mag >= 10) return;
+  gun.rt = 0.001; gun.loaded = false; gun.fly = null;
+}
+function gunFire(){
+  if (inv.item !== "pistol" || game.mode !== "alive" || gun.rt > 0 || inv.show < 0.8) return;
+  if (gun.mag <= 0){
+    if (gun.res > 0) startReload(); else burst({ freq:2400, q:8, dur:0.02, gain:0.2 });   // clique seco
+    return;
+  }
+  gun.mag--; player.pitch = Math.min(1.3, player.pitch + 0.07); gun.recoil = 1; gun.flash = 0.07; gun.kick = Math.min(gun.kick + 0.36, 0.7);
+  game.shake = Math.max(game.shake, 0.55); game.flash = Math.max(game.flash, 0.25);
+  gunSound();
+  const t = gunTip();
+  world.puffs.push({ x:wrap(t[0]), y:t[1], z:wrap(t[2]), t:0, life:2.2, size:0.28, gray:true }, { x:wrap(t[0]), y:t[1] + 0.05, z:wrap(t[2]), t:0, life:1.4, size:0.18, gray:true });
+  gunHit();
+  if (squad) for (const m of squad.men){ if (distTo(m.x, m.z) < 90){ m.known = { x:player.x, z:player.z }; m.kseen = squad.t; } }
+}
+// o que o tiro acerta: monstros (100) e militares (200), 25 por bala; paredes seguram a bala
+function gunHit(){
+  const d = viewRay(0, 0), o = [0, cam.y, 0];
+  let wall = 90;
+  const rel = (x0,z0,x1,z1,h) => [[delta(x0 - cam.x), 0, delta(z0 - cam.z)], [delta(x0 - cam.x) + (x1 - x0), h, delta(z0 - cam.z) + (z1 - z0)]];
+  for (const k of colliders){
+    if (k.p.state !== "ok" || Math.abs(delta(k.x0 - cam.x)) > 60 || Math.abs(delta(k.z0 - cam.z)) > 60) continue;
+    const [lo, hi] = rel(k.x0, k.z0, k.x1, k.z1, k.h), t2 = rayBox(o, d, lo, hi);
+    if (t2 !== null && t2 < wall) wall = t2;
+  }
+  for (const s of swings){
+    if (s.piece.state !== "ok" || s.angle > 0.9) continue;
+    const [lo, hi] = rel(s.x, s.z, s.x + s.w, s.z + 0.18, s.h), t2 = rayBox(o, d, lo, hi);
+    if (t2 !== null && t2 < wall) wall = t2;
+  }
+  let best = null, bt = wall;
+  const test = (x, z, r, hgt, ref) => {
+    const rx = delta(x - cam.x), rz = delta(z - cam.z), hl = Math.hypot(d[0], d[2]) || 1;
+    const t = (rx*d[0] + rz*d[2])/(hl*hl);
+    if (t <= 0 || t >= bt) return;
+    const px = rx - d[0]*t, pz = rz - d[2]*t, y = o[1] + d[1]*t;
+    if (Math.hypot(px, pz) < r && y > -0.1 && y < hgt){ best = ref; bt = t; }
+  };
+  for (const c of world.creatures) if (!c.under === !player.under) test(c.x, c.z, 0.42, 2.1, { c });
+  if (squad) for (const m of squad.men) if (!m.in) test(m.x, m.z, 0.38, 1.9, { m });
+  const hitAt = [cam.x + d[0]*bt, cam.y + d[1]*bt, cam.z + d[2]*bt];
+  if (!best){
+    if (bt < 90){ world.puffs.push({ x:wrap(hitAt[0]), y:Math.max(0.1, hitAt[1]), z:wrap(hitAt[2]), t:0, life:1.3, size:0.2, gray:true }); burst({ freq:rand(2500,4500), to:800, q:3, dur:0.08, gain:0.12*clamp(1 - bt/60), delay:bt/340 }); }
+    return;
+  }
+  sfx.hit && burst({ type:"lowpass", freq:500, to:120, dur:0.15, gain:0.3, brown:true, delay:bt/340 });
+  if (best.c){
+    const c = best.c; c.hp = (c.hp === undefined ? 100 : c.hp) - 25; c.hurt = 0.25;
+    if (c.hp <= 0){ const i = world.creatures.indexOf(c); if (i >= 0) world.creatures.splice(i, 1); burst({ type:"lowpass", freq:200, to:60, dur:0.5, gain:0.5, brown:true }); world.puffs.push({ x:c.x, y:0.8, z:c.z, t:0, life:2, size:0.6, gray:true }); }
+  } else {
+    const m = best.m; m.hp = (m.hp === undefined ? 200 : m.hp) - 25; m.flinch = 0.3;
+    if (m.hp <= 0 && squad){ const i = squad.men.indexOf(m); if (i >= 0) squad.men.splice(i, 1); burst({ type:"lowpass", freq:220, to:70, dur:0.5, gain:0.45, brown:true }); }
+  }
+}
+function updateGun(dt){
+  gun.kick = Math.max(0, gun.kick - dt*(0.8 + gun.kick*5));
+  gun.recoil = Math.max(0, gun.recoil - dt*6); gun.flash -= dt;
+  if (inv.item !== "pistol"){ if (gun.rt > 0){ gun.rt = 0; } return; }
+  if (gun.rt <= 0 && gun.mag <= 0 && gun.res > 0 && gun.recoil < 0.05 && game.mode === "alive" && inv.show > 0.8) startReload();
+  if (gun.rt > 0){
+    const t0 = gun.rt; gun.rt += dt;
+    const at = x => t0 < x && gun.rt >= x;
+    if (at(0.45)) burst({ freq:1800, q:8, dur:0.03, gain:0.22 });
+    if (at(0.95)) burst({ freq:1100, to:500, q:3, dur:0.22, gain:0.18 });          // cartucho vai ao chão
+    if (at(1.9)){ burst({ freq:1500, q:6, dur:0.04, gain:0.3 }); const take = Math.min(10 - gun.mag, gun.res); gun.mag += take; gun.res -= take; gun.loaded = true; }
+    if (at(2.25)) burst({ freq:2600, q:5, dur:0.05, gain:0.3 });
+    if (gun.rt >= 2.6) gun.rt = 0;
+  }
+}
+// tap: dois toques seguidos atiram; um toque só interage (depois de esperar o segundo)
+function tapHandler(x, y){
+  if (pc.sit || pc.trans > 0){ pcClick(); return; }
+  if (inv.item === "pistol" && game.mode === "alive"){
+    const now = performance.now();
+    if (now - gun.lastTap < 380){
+      if (gun.pending){ clearTimeout(gun.pending); gun.pending = null; }
+      gun.lastTap = 0; gunFire(); return;
+    }
+    gun.lastTap = now;
+    gun.pending = setTimeout(() => { gun.pending = null; interact(x, y); }, 380);
+    return;
+  }
+  interact(x, y);
+}
+function drawGunHand(light, lit){
+  const u = mesh.u, { right, up, fwd } = basis, s = smooth(inv.show);
+  const C = new Float32Array([...right, ...up, ...fwd]);
+  const t = game.time, rl = gun.rt > 0 ? gun.rt : 0;
+  // tremor: vibração rápida + deriva lenta
+  const tr = (rl > 0 ? 0.6 : 1);
+  const shx = (Math.sin(t*43) * 0.0022 + Math.sin(t*17.3 + 1) * 0.003 + Math.sin(t*2.1)*0.004)*tr;
+  const shy = (Math.sin(t*37 + 2) * 0.0022 + Math.sin(t*13.1) * 0.003 + Math.sin(t*1.7)*0.004)*tr;
+  const cant = rl > 0 ? Math.sin(Math.min(1, rl/0.35)*1.5708)*smooth(clamp((2.5 - rl)/0.3))*0.55 : 0;
+  const base = [0.15 + shx, -0.15 - (1-s)*0.55 + shy - gun.recoil*0.012 - (rl > 0 ? 0.03*Math.min(1, rl/0.3) : 0), 0.4 - gun.recoil*0.055];
+  const pitch = gun.recoil*0.14;
+  const T = mul(C, mul(rotation(-0.05, -pitch, 0), rollZ(-cant)));
+  const dev = camPos(...base);
+  gl.uniform1f(u.uLight, lit);
+  model(more.gunBody, T, dev, "iron", [0.42,0.43,0.48]);
+  if (rl <= 0.6 || gun.loaded) model(more.gunMag, T, dev, "iron", [0.3,0.3,0.34]);   // cartucho dentro do cabo
+  gl.uniform1f(u.uLight, Math.max(light, 0.8));
+  model(more.gunHand, T, dev, "skin", [1.4,1.2,1.1]);
+  model(more.arm, mul(T, mul(rotation(0,0,0), rollZ(0.35))), place(dev, T, [0.04,-0.12,-0.08]), "cloth2", [0.8,0.85,0.8]);
+  if (gun.flash > 0){
+    const tip = place(dev, T, [0,0.03,0.25]), list = [];
+    card(list, tip[0], tip[1] - 0.05, tip[2], 0.14, 0.14, 0, 1);
+    gl.uniform1f(u.uLight, 1.6); plain(); gl.uniform3f(u.uFogRange, 900, 1900, 0);
+    drawDynamic(list, "fire" + (Math.floor(t*30)&3));
+    gl.uniform1f(u.uLight, lit);
+  }
+  if (rl > 0){
+    // recarga: a mão esquerda tira o cartucho, joga fora, pega outro e encaixa
+    const slot = [0.0,-0.115,-0.012], hide = [-0.5,-0.55,0.1];
+    const e = x => smooth(clamp(x));
+    let lh = hide, mag = null, magGone = false;
+    const slotW = place(dev, T, slot);
+    const lerp3 = (a,b,k) => a.map((v,i) => lerp(v, b[i], k));
+    if (rl < 0.45) lh = lerp3(hide, [-0.02,-0.2,-0.02], e(rl/0.45));
+    else if (rl < 0.9){ const k = e((rl-0.45)/0.45); lh = lerp3([-0.02,-0.2,-0.02], [-0.06,-0.32,0.02], k); mag = [0,-0.115 - k*0.13,-0.012]; }
+    else if (rl < 1.15){ const k = e((rl-0.9)/0.25); lh = lerp3([-0.06,-0.32,0.02], [-0.3,-0.45,0.1], k); if (!gun.fly) gun.fly = { p:[-0.03,-0.3,0.0], v:[-0.5,0.5,0.15], r:0 }; }
+    else if (rl < 1.45) lh = lerp3([-0.3,-0.45,0.1], hide, e((rl-1.15)/0.3));
+    else if (rl < 1.9){ const k = e((rl-1.45)/0.45); lh = lerp3(hide, [-0.02,-0.32,0.0], k); mag = [-0.0, -0.3 + k*0.0, 0.0]; mag = lerp3([-0.2,-0.5,0.06], [0,-0.2,-0.012], k); lh = [mag[0]-0.02, mag[1]-0.08, mag[2]]; }
+    else if (rl < 2.25){ const k = e((rl-1.9)/0.35); mag = null; lh = lerp3([-0.02,-0.28,-0.012], hide, k); }
+    else lh = hide;
+    if (rl >= 1.45 && rl < 1.9){ const k = e((rl-1.45)/0.45); const mp = lerp3([-0.2,-0.5,0.06], [0,-0.115,-0.012], k); mag = mp; lh = [mp[0]-0.03, mp[1]-0.075, mp[2]+0.0]; }
+    if (rl >= 1.9 && rl < 2.25) { const k = e((rl-1.9)/0.35); lh = lerp3([-0.03,-0.19,-0.012], hide, k); }
+    const LT = mul(T, rotation(0, 0.2, 0.2));
+    if (mag) model(more.gunMag, T, place(dev, T, mag), "iron", [0.3,0.3,0.34]);
+    model(more.gunLHand, LT, place(dev, T, lh), "skin", [1.4,1.2,1.1]);
+    model(more.arm, mul(T, rollZ(-0.6)), place(dev, T, [lh[0]-0.03, lh[1]-0.08, lh[2]+0.0]), "cloth2", [0.8,0.85,0.8]);
+    if (gun.fly){                              // o cartucho velho voa para fora da tela
+      const F = gun.fly; F.v[1] -= 3.2*0.016; F.p = F.p.map((v,i) => v + F.v[i]*0.016); F.r += 0.3;
+      if (F.p[1] > -1.2) model(more.gunMag, mul(T, rotation(F.r, 0, F.r*0.7)), place(dev, T, F.p), "iron", [0.3,0.3,0.34]);
+    }
+  }
+  plain(); gl.uniform1f(u.uLight, light);
+}
+/* ---------- Casa do segurança: computador, mapa, chave, escotilha e fuga ---------- */
+const HATCH = { x:-22, z:-100 };       // escotilha de fuga, do lado oposto do mapa em relação à casa do segurança
+const gd = { days:0, prevClock:0, heli:false, keyMsg:0 };
+const pc = { sit:false, trans:0, cx:0.5, cy:0.5, screen:"desk", err:0, prog:0, run:false, conf:0, confT:0, ok:0, last:-9, from:null, beep:0, hov:"" };
+const esc = { ph:"none", t:0, reveal:0, mapDirty:true, nextDis:0, sound:0, open:0, fall:0, vol:0, live:[] };
+let guardTex = null;
+
+function guardHouse(){ return houses.find(h => h.guard); }
+function resetGuard(){
+  Object.assign(gd, { days:0, heli:false });
+  Object.assign(pc, { sit:false, trans:0, cx:0.5, cy:0.5, screen:"desk", err:0, prog:0, run:false, conf:0, confT:0, ok:0, last:-9, from:null, hov:"" });
+  Object.assign(esc, { ph:"none", t:0, reveal:0, mapDirty:true, nextDis:0, sound:0, open:0, fall:0, live:[] });
+  escText(""); escHud(false); pcStandBtn(false);
+  game.guardKey = false;
+  resetGun();
+  const g = guardHouse(); if (!g) return;
+  // pistola: só existe uma, em cima da mesa da casa do segurança
+  items.push({ type:"pistol", x:g.x - 0.2, y:0.84, z:g.z - 1.1, rest:true, yaw:0.5, lie:true });
+  // a chave pode estar em: cama da casa anti-desastres (2%), mesinha do rádio (3%), casas (1% cada)
+  const S = houses.find(h => h.safe && !h.guard);
+  if (S && Math.random() < 0.02) items.push({ type:"gkey", x:S.x - 2.3, y:0.585, z:S.z + 1.7, rest:true, yaw:rand(0,6.28), lie:true });
+  if (Math.random() < 0.03){
+    const b = bunkers[Math.floor(Math.random()*bunkers.length)], z = b.z + (STAIR_END + ROOM_END)/2;
+    items.push({ type:"gkey", x:b.x + 0.2, y:-DEEP + 0.8, z:z + 2.25, rest:true, yaw:rand(0,6.28), lie:true, under:b, inRoom:true });
+  }
+  for (const h of houses) if (!h.safe && Math.random() < 0.01) items.push({ type:"gkey", x:h.x - h.hw + 0.5, y:0.07, z:h.z + h.hd - 0.5, rest:true, yaw:rand(0,6.28), lie:true });
+  if (TESTE_TIPO === "seguranca"){
+    game.guardKey = true; pc.prog = 100; pc.run = true; pc.conf = 1; pc.screen = "cams";
+    g.door.locked = false; g.door.target = g.door.angle = 1.75;
+    Object.assign(player, { x:g.x + 0.8, z:g.z - 1.2, yaw:0, pitch:0 });
+    game.next = 1e9;
+  }
+}
+
+/* --- a escotilha de fuga (fecha o poço com uma tampa de aço que abre quando o computador chega a 100%) --- */
+function buildHatch(){
+  const X = HATCH.x, Z = HATCH.z, R = 1.7, H = 0.9, O = 0.85, s = [0.8,0.6,0.7,0.6,0.9,0.5];
+  const p = piece(g => {
+    const c = g("concrete"), a = g("armor"), d = g("iron");
+    box(c, X-R,0,Z-R, X+R,H,Z-O, s); box(c, X-R,0,Z+O, X+R,H,Z+R, s);
+    box(c, X-R,0,Z-O, X-O,H,Z+O, s); box(c, X+O,0,Z-O, X+R,H,Z+O, s);
+    box(a, X-R-0.08,H-0.1,Z-R-0.08, X+R+0.08,H+0.06,Z-O, s); box(a, X-R-0.08,H-0.1,Z+O, X+R+0.08,H+0.06,Z+R+0.08, s);
+    box(a, X-R-0.08,H-0.1,Z-O, X-O,H+0.06,Z+O, s); box(a, X+O,H-0.1,Z-O, X+R+0.08,H+0.06,Z+O, s);
+    box(c, X-R-0.5,0,Z-R-0.5, X+R+0.5,0.12,Z+R+0.5, [0.7,0.5,0.6,0.5,0.8,0.4]);          // laje em volta
+    box(d, X-O,0.0,Z-O, X+O,0.05,Z+O);                                                      // fundo escuro do poço
+    for (let i=0;i<3;i++) box(d, X+O-0.06,0.14+i*0.24,Z-0.3, X+O,0.2+i*0.24,Z+0.3);        // degraus da escada
+  }, { fixed:true, kind:"stone" });
+  p.tough = true; p.flammable = false;
+  solid(p, X-R, Z-R, X+R, Z+R, H + 0.2);
+}
+
+function canvasTex(w, h){
+  const cv = document.createElement("canvas"); cv.width = w; cv.height = h;
+  const t = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, t);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([10,30,20,255]));
+  for (const [k,v] of [[gl.TEXTURE_MIN_FILTER, gl.NEAREST],[gl.TEXTURE_MAG_FILTER, gl.NEAREST],[gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE],[gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]]) gl.texParameteri(gl.TEXTURE_2D, k, v);
+  const c = cv.getContext("2d"); c.imageSmoothingEnabled = false;
+  return { cv, c, t };
+}
+const uploadTex = o => { gl.bindTexture(gl.TEXTURE_2D, o.t); gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, o.cv); };
+function initGuardGL(){
+  guardTex = { pc:canvasTex(192,120), map:canvasTex(160,160), paper:canvasTex(48,96) };
+  textures.pcscreen = guardTex.pc.t; textures.guardmap = guardTex.map.t; textures.guardpaper = guardTex.paper.t;
+  paintPaper(); uploadTex(guardTex.paper);
+  more.hatchLid = mk(v => {
+    const s = [1.0,0.75,0.85,0.7,1.1,0.5];
+    box(v, 0,0,-1.0, 2.0,0.14,1.0, s);
+    box(v, 0.05,0.14,-0.95, 0.25,0.2,0.95, s); box(v, 1.75,0.14,-0.95, 1.95,0.2,0.95, s);
+    box(v, 0.9,0.14,-0.35, 1.1,0.26,0.35, s);
+  });
+  more.gkey = mk(v => {
+    const s = [1.5,1.1,1.25,1.0,1.7,0.6], b = (x0,z0,x1,z1) => box(v, x0,0,z0, x1,0.022,z1, s);
+    b(-0.17,-0.075, -0.14,0.075); b(-0.06,-0.075, -0.03,0.075); b(-0.14,-0.075, -0.06,-0.045); b(-0.14,0.045, -0.06,0.075);
+    b(-0.03,-0.018, 0.17,0.018); b(0.08,0.018, 0.105,0.075); b(0.135,0.018, 0.17,0.062);
+  });
+  more.gtag = mk(v => {            // chaveiro: argola de metal, correntinha e plaquinha vermelha
+    box(v, -0.27,0,-0.04, -0.17,0.012,0.04, [1.4,1,1,1,1.5,0.6]); box(v, -0.33,0,-0.02, -0.27,0.01,0.02);
+    box(v, -0.5,0,-0.05, -0.33,0.016,0.05, [1.5,1.1,1.1,1.0,1.7,0.8]);
+    box(v, -0.5,0.016,-0.05, -0.33,0.02,-0.04);
+  });
+}
+function paintPaper(){
+  const c = guardTex.paper.c; c.fillStyle = "#d9cfae"; c.fillRect(0,0,48,96);
+  c.fillStyle = "#b9ae88"; for (let i=0;i<60;i++) c.fillRect((i*37)%48, (i*53)%96, 2, 1);
+  c.strokeStyle = "#a01414"; c.lineWidth = 1.6;
+  for (let k=0;k<26;k++){ c.beginPath(); let x = 3 + (k*13)%42, y = 4 + k*3.4; c.moveTo(x,y); for (let j=0;j<7;j++){ x += ((j+k)%2 ? 1 : -1)*(6 + (j*k)%7); y += (j%2 ? 2 : -1.4); c.lineTo(Math.max(2,Math.min(46,x)), y); } c.stroke(); }
+  c.lineWidth = 2.2; c.beginPath(); c.moveTo(4,6); c.lineTo(44,90); c.moveTo(44,6); c.lineTo(4,90); c.stroke();
+  c.fillStyle = "#d8d2b4"; c.fillRect(14,0,20,5);
+}
+const MAPS = 160, mapUV = (x, z) => [(x + 128)/256*MAPS, (128 - z)/256*MAPS];
+function paintMap(){
+  const c = guardTex.map.c; c.fillStyle = "#c7b988"; c.fillRect(0,0,MAPS,MAPS);
+  c.fillStyle = "#b6a774"; for (let i=0;i<500;i++) c.fillRect((i*47)%MAPS, (i*91)%MAPS, 2, 1);
+  c.strokeStyle = "#8b7c52"; c.lineWidth = 0.6; for (let k=1;k<8;k++){ c.beginPath(); c.moveTo(k*MAPS/8,0); c.lineTo(k*MAPS/8,MAPS); c.moveTo(0,k*MAPS/8); c.lineTo(MAPS,k*MAPS/8); c.stroke(); }
+  c.strokeStyle = "#5e5233"; c.lineWidth = 2; c.strokeRect(1,1,MAPS-2,MAPS-2);
+  for (const h of houses){
+    const [u,v] = mapUV(h.x, h.z), w = Math.max(3, h.hw*2*MAPS/256*1.5), d = Math.max(3, h.hd*2*MAPS/256*1.5);
+    c.fillStyle = h.guard ? "#d8b020" : h.safe ? "#3e7a3e" : "#6e4a2c"; c.fillRect(u-w/2, v-d/2, w, d);
+    c.strokeStyle = "#2a2012"; c.lineWidth = 0.8; c.strokeRect(u-w/2, v-d/2, w, d);
+    if (h.guard){ c.fillStyle = "#2a2012"; c.fillRect(u-1,v-1,2,2); }
+  }
+  for (const [x,z] of BUNKERS){ const [u,v] = mapUV(x,z); c.fillStyle = "#31402b"; c.beginPath(); c.arc(u,v,3,0,6.3); c.fill(); c.strokeStyle = "#1a2216"; c.stroke(); }
+  c.fillStyle = "#2a2012"; c.font = "bold 7px monospace"; c.textBaseline = "top"; c.fillText("PLANICIE", 5, 4);
+  if (esc.reveal > 0){            // a escotilha aparece quando a folha cai
+    const g = guardHouse(), [hu,hv] = mapUV(HATCH.x, HATCH.z), [gu,gv] = mapUV(g.x, g.z);
+    const [eu,ev] = mapUV(g.x + delta(HATCH.x - g.x), g.z + delta(HATCH.z - g.z));
+    c.strokeStyle = "#d8b020"; c.lineWidth = 1.2; c.setLineDash([2,3]);
+    for (const ox of [-MAPS,0,MAPS]) for (const oz of [-MAPS,0,MAPS]){ c.beginPath(); c.moveTo(gu+ox,gv+oz); c.lineTo(eu+ox,ev+oz); c.stroke(); }
+    c.setLineDash([]);
+    c.strokeStyle = "#b01818"; c.lineWidth = 2.2; c.beginPath(); c.arc(hu,hv,5,0,6.3); c.moveTo(hu-4,hv-4); c.lineTo(hu+4,hv+4); c.moveTo(hu+4,hv-4); c.lineTo(hu-4,hv+4); c.stroke();
+    c.fillStyle = "#b01818"; c.fillText("ESCOTILHA", Math.min(hu + 8, MAPS - 46), hv - 3);
+  }
+}
+
+/* --- tela do computador --- */
+const PC_W = 192, PC_H = 120;
+const ICONS = [["chrome","Chrome",12,12],["settings","Settings",12,42],["camera","Camera",12,72]];
+const CELLS = [0,1,2,3,4,5].map(i => [4 + (i%3)*62, 11 + Math.floor(i/3)*39, 60, 37]);
+const BTNS = [["VOLUME",4],["ZOOM",52],["NIGHT",100],["OPEN",148]];
+function paintCell(c, x, y, w, h, i, t){
+  c.save(); c.beginPath(); c.rect(x,y,w,h); c.clip();
+  c.fillStyle = "#0b120c"; c.fillRect(x,y,w,h);
+  const vx = x + w*(0.5 + Math.sin(i*2.1)*0.12), vy = y + h*(0.46 + Math.cos(i*1.7)*0.06);
+  for (let k=0;k<7;k++){
+    const r = 1 - k*0.14, hw = w*0.52*r, hh = h*0.5*r;
+    c.strokeStyle = `rgba(${60+k*10},${130+k*14},${70+k*8},${0.9 - k*0.08})`; c.lineWidth = 1;
+    c.strokeRect(vx - hw*0.5, vy - hh*0.5, hw, hh);
+  }
+  c.strokeStyle = "#3a6a40"; c.beginPath(); c.moveTo(x,y); c.lineTo(vx-w*0.2,vy-h*0.2); c.moveTo(x+w,y); c.lineTo(vx+w*0.2,vy-h*0.2); c.moveTo(x,y+h); c.lineTo(vx-w*0.2,vy+h*0.2); c.moveTo(x+w,y+h); c.lineTo(vx+w*0.2,vy+h*0.2); c.stroke();
+  const flick = Math.sin(t*9 + i*3) > 0.92 ? 0.3 : 1;
+  c.fillStyle = `rgba(220,240,160,${0.8*flick})`; for (let k=0;k<4;k++){ const r = 1 - k*0.22; c.fillRect(vx - 3*r, vy - h*0.28*r - 1, 6*r, 2*r); }
+  c.fillStyle = "#c8c03a"; for (let k=0;k<5;k++){ const r = (1 - k*0.18); c.fillRect(vx-0.5, vy + h*0.12*r + 4*(1-r)*3, 1.2*r, 3*r); }
+  if (esc.open > 0.05 && i === 2){ c.fillStyle = `rgba(255,255,230,${0.35 + 0.3*Math.sin(t*3)})`; c.fillRect(vx-5, vy-3, 10, 7); }
+  for (let k=0;k<5;k++){ c.fillStyle = "rgba(180,255,190,0.07)"; c.fillRect(x, y + ((t*23 + k*17 + i*5)%h), w, 1); }
+  for (let k=0;k<26;k++){ c.fillStyle = `rgba(200,255,210,${Math.random()*0.18})`; c.fillRect(x + Math.random()*w, y + Math.random()*h, 1, 1); }
+  c.fillStyle = "#d8ffd0"; c.font = "6px monospace"; c.textBaseline = "top"; c.fillText("CAM 0" + (i+1), x+2, y+2);
+  if (Math.sin(t*3 + i) > 0){ c.fillStyle = "#e02020"; c.fillRect(x+w-6, y+3, 3, 3); }
+  c.restore();
+}
+function paintPC(){
+  const c = guardTex.pc.c, t = game.time; c.imageSmoothingEnabled = false; c.textBaseline = "top";
+  if (pc.screen === "desk"){
+    c.fillStyle = "#127a86"; c.fillRect(0,0,PC_W,PC_H);
+    c.fillStyle = "#0f6a75"; for (let i=0;i<PC_H;i+=4) c.fillRect(0,i,PC_W,1);
+    for (const [k,name,x,y] of ICONS){
+      const hot = pc.hov === k; if (hot){ c.fillStyle = "rgba(255,255,255,0.25)"; c.fillRect(x-4,y-3,32,32); }
+      if (k === "chrome"){ const cx = x+12, cy = y+10; for (const [col,a0] of [["#d93025",-0.5],["#fbbc04",1.6],["#34a853",3.7]]){ c.fillStyle = col; c.beginPath(); c.moveTo(cx,cy); c.arc(cx,cy,10,a0,a0+2.1); c.fill(); } c.fillStyle = "#fff"; c.beginPath(); c.arc(cx,cy,4.5,0,6.3); c.fill(); c.fillStyle = "#4285f4"; c.beginPath(); c.arc(cx,cy,3.2,0,6.3); c.fill(); }
+      else if (k === "settings"){ const cx = x+12, cy = y+10; c.fillStyle = "#b8bcc4"; for (let a=0;a<8;a++) c.fillRect(cx + Math.cos(a*0.785)*8 - 2, cy + Math.sin(a*0.785)*8 - 2, 4, 4); c.beginPath(); c.arc(cx,cy,7,0,6.3); c.fill(); c.fillStyle = "#127a86"; c.beginPath(); c.arc(cx,cy,3,0,6.3); c.fill(); }
+      else { c.fillStyle = "#2b2f38"; c.fillRect(x+1,y+4,22,13); c.fillRect(x+7,y+1,8,4); c.fillStyle = "#9ab"; c.beginPath(); c.arc(x+12,y+10.5,4.6,0,6.3); c.fill(); c.fillStyle = "#123"; c.beginPath(); c.arc(x+12,y+10.5,2.6,0,6.3); c.fill(); c.fillStyle = "#e33"; c.fillRect(x+19,y+6,2,2); }
+      c.fillStyle = "#fff"; c.font = "6px monospace"; c.fillText(name, x + 12 - name.length*1.8, y + 22);
+    }
+    c.fillStyle = "#c3c3c3"; c.fillRect(0,PC_H-9,PC_W,9); c.fillStyle = "#fff"; c.fillRect(0,PC_H-9,PC_W,1);
+    c.fillStyle = "#2a8a2a"; c.fillRect(2,PC_H-8,22,7); c.fillStyle = "#fff"; c.font = "bold 6px monospace"; c.fillText("Iniciar", 4, PC_H-7);
+    c.fillStyle = "#222"; c.fillText("12:00", PC_W-24, PC_H-7);
+  } else {
+    c.fillStyle = "#0e1410"; c.fillRect(0,0,PC_W,PC_H);
+    c.fillStyle = "#1d3a24"; c.fillRect(0,0,PC_W,9); c.fillStyle = pc.hov === "back" ? "#fff" : "#9fd89f"; c.font = "bold 7px monospace"; c.fillText("<", 3, 1);
+    c.fillStyle = "#cfe8cf"; c.font = "6px monospace"; c.fillText("CAMERAS - ESCOTILHA 7", 14, 2);
+    CELLS.forEach((cl, i) => paintCell(c, ...cl, i, t));
+    // barra de progresso do portão
+    const pr = pc.prog/100;
+    c.fillStyle = "#cfe8cf"; c.font = "6px monospace"; c.fillText(pc.run ? "ABRINDO ESCOTILHA" : "ESCOTILHA TRAVADA", 4, 90);
+    c.fillStyle = "#1c2a1f"; c.fillRect(70,90,90,7); c.fillStyle = pr >= 1 ? "#3bd45a" : "#3aa7d4"; c.fillRect(71,91,88*pr,5);
+    c.fillStyle = "#cfe8cf"; c.fillText(pc.prog.toFixed(1) + "%", 164, 90);
+    for (const [name,x] of BTNS){
+      const on = name === "OPEN", ready = on && pc.conf === 1, hot = pc.hov === name;
+      c.fillStyle = on ? (ready ? (Math.sin(t*8) > 0 ? "#2fbf4f" : "#1a8a35") : hot ? "#4a6e8a" : "#34546e") : "#2b2f2c";
+      c.fillRect(x,101,44,13); c.strokeStyle = on ? "#9fd0ff" : "#4a4f4a"; c.strokeRect(x+0.5,101.5,43,12);
+      c.fillStyle = on ? "#fff" : "#6a6f6a"; c.font = "bold 6px monospace";
+      const label = on ? (pc.conf === 1 ? "CONFIRMAR" : pc.run ? "OPEN..." : "OPEN") : name;
+      c.fillText(label, x + 22 - label.length*1.8, 105);
+    }
+    if (pc.conf === 2){ c.fillStyle = "rgba(0,0,0,0.78)"; c.fillRect(30,30,132,50); c.strokeStyle = "#9fd0ff"; c.strokeRect(30.5,30.5,131,49); c.fillStyle = "#cfe8cf"; c.font = "bold 7px monospace"; c.fillText("CARREGANDO...", 62, 40);
+      c.fillStyle = "#1c2a1f"; c.fillRect(44,56,104,8); c.fillStyle = "#3aa7d4"; c.fillRect(45,57,102*clamp(pc.confT/3),6); }
+    if (pc.conf === 3){ c.fillStyle = "rgba(0,0,0,0.78)"; c.fillRect(30,24,132,66); c.strokeStyle = "#3bd45a"; c.lineWidth = 2; c.strokeRect(31,25,130,64); c.lineWidth = 1;
+      c.strokeStyle = "#3bd45a"; c.lineWidth = 6; c.beginPath(); c.moveTo(78,58); c.lineTo(92,72); c.lineTo(120,42); c.stroke(); c.lineWidth = 1;
+      c.fillStyle = "#3bd45a"; c.font = "bold 9px monospace"; c.fillText("OK", 88, 76); }
+  }
+  if (pc.err){
+    c.fillStyle = "#c0c0c0"; c.fillRect(34,34,124,52); c.fillStyle = "#fff"; c.fillRect(34,34,124,1); c.fillRect(34,34,1,52);
+    c.fillStyle = "#a01818"; c.fillRect(35,35,122,9); c.fillStyle = "#fff"; c.font = "bold 6px monospace"; c.fillText("ERRO", 38, 37);
+    c.fillStyle = "#111"; c.font = "6px monospace"; c.fillText(pc.err === 1 ? "Chrome nao pode ser aberto." : "Configuracoes indisponiveis.", 40, 50); c.fillText("Codigo 0x80070002", 40, 59);
+    c.fillStyle = pc.hov === "ok" ? "#e8e8e8" : "#d4d4d4"; c.fillRect(82,68,28,12); c.strokeStyle = "#000"; c.strokeRect(82.5,68.5,27,11); c.fillStyle = "#000"; c.fillText("OK", 91, 71);
+  }
+  if (pc.sit || pc.trans > 0){                      // cursor
+    const x = pc.cx*PC_W, y = pc.cy*PC_H;
+    c.fillStyle = "#fff"; c.strokeStyle = "#000"; c.beginPath(); c.moveTo(x,y); c.lineTo(x,y+9); c.lineTo(x+2.4,y+6.8); c.lineTo(x+4.4,y+11); c.lineTo(x+6,y+10.2); c.lineTo(x+4,y+6.2); c.lineTo(x+7,y+6.2); c.closePath(); c.fill(); c.stroke();
+  }
+}
+const inBox = (px, py, x, y, w, h) => px >= x && px <= x + w && py >= y && py <= y + h;
+function pcHover(){
+  const px = pc.cx*PC_W, py = pc.cy*PC_H; pc.hov = "";
+  if (pc.err){ if (inBox(px,py,82,68,28,12)) pc.hov = "ok"; return; }
+  if (pc.screen === "desk"){ for (const [k,,x,y] of ICONS) if (inBox(px,py,x-4,y-3,32,32)) pc.hov = k; }
+  else { if (inBox(px,py,0,0,14,9)) pc.hov = "back"; for (const [n,x] of BTNS) if (inBox(px,py,x,101,44,13)) pc.hov = n; }
+}
+function pcClick(){
+  if (!(pc.sit && pc.trans >= 0.95)) return;
+  pcHover();
+  const h = pc.hov;
+  const click = () => burst({ freq:1900, q:8, dur:0.02, gain:0.2 });
+  click();
+  if (pc.err){ if (h === "ok") pc.err = 0; return; }
+  if (pc.screen === "desk"){
+    if (h === "chrome"){ pc.err = 1; burst({ freq:500, to:300, q:3, dur:0.15, gain:0.2 }); }
+    else if (h === "settings"){ pc.err = 2; burst({ freq:500, to:300, q:3, dur:0.15, gain:0.2 }); }
+    else if (h === "camera"){ pc.screen = "cams"; burst({ freq:900, to:1500, q:3, dur:0.1, gain:0.15 }); }
+  } else {
+    if (h === "back") pc.screen = "desk";
+    else if (h === "VOLUME" || h === "ZOOM" || h === "NIGHT") burst({ freq:300, to:200, q:3, dur:0.12, gain:0.2 });
+    else if (h === "OPEN"){
+      if (!pc.run){ pc.run = true; burst({ freq:700, to:1400, q:4, dur:0.12, gain:0.25 }); }
+      else if (pc.conf === 1){ pc.conf = 2; pc.confT = 0; }
+    }
+  }
+}
+function pcMove(dx, dy){
+  if (!pc.sit || pc.trans < 0.95) return;
+  pc.cx = clamp(pc.cx + dx/(innerWidth*0.6)), pc.cy = clamp(pc.cy + dy/(innerHeight*0.6));
+}
+function pcHit(nx, ny){
+  const h = guardHouse(); if (!h || !h.pc || !basis || pc.sit || player.under) return false;
+  const P = h.pc, d = viewRay(nx, ny), rx = delta(P.x - cam.x), rz = delta(P.z - cam.z);
+  const ax = Math.abs(Math.sin(P.yaw)), az = Math.abs(Math.cos(P.yaw)), hx = 0.15*ax + 0.36*az, hz = 0.15*az + 0.36*ax;
+  const t = rayBox([0,cam.y,0], d, [rx - hx - 0.1, 0.5, rz - hz - 0.1], [rx + hx + 0.1, 1.55, rz + hz + 0.1]);
+  return t !== null && t < 2.8 && !occluded([0,cam.y,0], d, t);
+}
+function sitPC(){
+  const h = guardHouse(); if (!h) return;
+  if (player.yaw > 99 || player.yaw < -99) player.yaw = Math.atan2(Math.sin(player.yaw), Math.cos(player.yaw));
+  pc.sit = true; pc.from = { x:player.x, z:player.z, yaw:player.yaw, pitch:player.pitch }; pcStandBtn(true);
+  pc.cx = 0.5; pc.cy = 0.6; burst({ freq:300, to:150, q:1, dur:0.3, gain:0.2 });
+}
+function pcStandBtn(show){        // botão para levantar do computador (no celular não há tecla)
+  let b = document.getElementById("pcStand");
+  if (!b){ b = document.createElement("button"); b.id = "pcStand"; b.textContent = "↑ Levantar";
+    b.style.cssText = "position:fixed;left:12px;bottom:96px;z-index:7;display:none;padding:12px 16px;font:bold 15px 'Courier New',monospace;background:#c9a23c;color:#101211;border:0;border-radius:0;cursor:pointer;touch-action:manipulation";
+    b.addEventListener("pointerdown", e => { e.stopPropagation(); standPC(); });
+    document.body.appendChild(b); }
+  b.style.display = show ? "block" : "none";
+}
+function standPC(){ pcStandBtn(false); if (!pc.sit) return; pc.sit = false; burst({ freq:300, to:150, q:1, dur:0.25, gain:0.15 }); }
+function pcWalk(dt){
+  const h = guardHouse(), P = h.pc;
+  if (keys.has("KeyW") || keys.has("KeyS") || keys.has("KeyA") || keys.has("KeyD") || keys.has("Escape")) standPC();
+  pc.trans = clamp(pc.trans + dt*(pc.sit ? 1/1.1 : -1/1.1));
+  const e = smooth(pc.trans), F = pc.from;
+  const seat = { x:P.x - Math.sin(P.yaw)*0.5, z:P.z - Math.cos(P.yaw)*0.5 };
+  player.x = lerp(F.x, seat.x, e); player.z = lerp(F.z, seat.z, e); player.vx = player.vz = 0;
+  const yw = Math.atan2(Math.sin(P.yaw - F.yaw), Math.cos(P.yaw - F.yaw));
+  player.yaw = F.yaw + yw*e; player.pitch = lerp(F.pitch, -0.13, e);
+  const par = e*e;
+  pc.cam = { x:player.x, z:player.z, y:lerp(EYE, 1.0, e), yaw:player.yaw + (pc.cx - 0.5)*0.12*par, pitch:player.pitch - (pc.cy - 0.5)*0.08*par, roll:0 };
+  Object.assign(cam, pc.cam);
+  game.dark = 0; inv.show = Math.max(0, inv.show - dt*3);
+  if (pc.trans <= 0 && !pc.sit){ player.x = F.x; player.z = F.z; player.yaw = F.yaw + yw; pc.from = null; }
+  pcHover();
+}
+
+/* --- progresso do portão e fuga --- */
+function updateGuard(dt){
+  const h = guardHouse(); if (!h) return;
+  // progresso: 0,1% por segundo (2% a cada 20 s), mesmo com o jogador longe do computador
+  if (pc.run && pc.prog < 100){ pc.prog = Math.min(100, pc.prog + dt*0.1); if (pc.prog >= 100){ pc.conf = 1; burst({ freq:1200, q:4, dur:0.2, gain:0.25 }); tone("sine", 880, 880, 0.3, 0.12); } }
+  if (pc.conf === 2){ pc.confT += dt; if (pc.confT >= 3){ pc.conf = 3; pc.ok = 0; tone("sine", 660, 990, 0.4, 0.16); } }
+  if (pc.conf === 3){ pc.ok += dt; if (pc.ok >= 2.6 && esc.ph === "none") startEscape(); }
+  if (pc.trans > 0 || pc.sit){ if (game.mode === "alive" || game.mode === "scene") {} }
+  // dia 10 ao amanhecer: o helicóptero traz uma caixa com a chave
+  gd.days = Math.floor(game.time/(DAY+NIGHT));
+  if (gd.days >= 9 && !gd.heli && !game.guardKey && (supply.phase === "none" || supply.phase === "done") && game.mode === "alive"){
+    gd.heli = true; supply.phase = "delivery"; supply.t = 0; supply.guard = true;
+    const a = player.yaw + rand(-0.5,0.5), x = wrap(player.x + Math.sin(a)*14), z = wrap(player.z + Math.cos(a)*14);
+    supply.heli = { x:wrap(x - Math.sin(a)*90), z:wrap(z - Math.cos(a)*90), y:20, dx:Math.sin(a), dz:Math.cos(a), gone:0, drop:[x,z] };
+  }
+  updateCaos(dt);
+  if (esc.ph !== "none") updateEscape(dt, h);
+  if (esc.mapDirty){ paintMap(); if (guardTex) uploadTex(guardTex.map); esc.mapDirty = false; }
+}
+function giveGuardKey(){ game.guardKey = true; sfx.key(); burst({ freq:2600, q:10, dur:0.06, gain:0.2, delay:0.1 }); }
+const ESC_LIST = ["tornado","meteoros","erupcao","terremoto","tornado","cratera","incendio","granizo","poeira","geiser","meteoros","redemoinho","erupcao","chuva"];
+function escDisaster(){
+  if (!event) event = { type:"fuga", t:0, dur:1e9, tsunami:null, rain:null };
+  const t = ESC_LIST[Math.floor(Math.random()*ESC_LIST.length)];
+  if (t === "erupcao"){ if (!more.volcano) startEruption(); }
+  else if (t === "redemoinho"){ for (let i=0;i<6;i++) spawnDevil(true); event.type = "fuga"; }
+  else if (t === "tornado"){ if (!tornado) spawnTornado(); }
+  else if (t === "granizo" || t === "chuva"){ chaos.clear(); startChaos("granizo"); }
+  else startChaos(t);
+}
+function testeFuga(){        // só no modo solo, ao começar o jogo
+  const m = TESTE_FUGA, g = guardHouse(); if (!m || !g) return;
+  game.guardKey = true; game.next = 1e9;
+  if (m === "pc"){             // casa destrancada, computador em 100%: só falta apertar para confirmar
+    Object.assign(pc, { prog:100, run:true, conf:1, screen:"cams", ok:0, confT:0 });
+    g.door.locked = false; g.door.target = g.door.angle = 1.75;
+    Object.assign(player, { x:g.x + 0.8, z:g.z - 1.2, yaw:0, pitch:0 }); game.black = 0; sitPC(); return;
+  }
+  if (m === "cena"){ Object.assign(player, { x:g.x + 0.8, z:g.z - 1.2, yaw:0, pitch:0 }); startEscape(); return; }
+  Object.assign(esc, { ph:"run", t:0, sound:0, open:1, fall:1, reveal:1, mapDirty:true, live:[] });
+  game.mode = "alive"; game.black = 0; event = { type:"fuga", t:0, dur:1e9, tsunami:null, rain:null };
+  if (m === "fim"){            // a 9 m da escotilha, olhando para ela
+    const a = 0.8; Object.assign(player, { x:wrap(HATCH.x - Math.sin(a)*9), z:wrap(HATCH.z - Math.cos(a)*9), yaw:a, pitch:0 }); esc.nextDis = 10;
+  } else { Object.assign(player, { x:g.x, z:g.z - 5, yaw:0, pitch:0 }); esc.nextDis = 1; }   // "corrida": sai da casa do segurança
+}
+// desastres da fuga: surgem cada vez mais seguido, ficam um tempo e somem (como o vulcão)
+function escLaunch(){
+  if (!event) event = { type:"fuga", t:0, dur:1e9, tsunami:null, rain:null };
+  const t = ESC_LIST[Math.floor(Math.random()*ESC_LIST.length)], kind = t === "chuva" ? "granizo" : t;
+  if (esc.live.some(L => L.type === kind)) return;
+  let life = rand(22,36);
+  if (t === "erupcao"){ if (more.volcano) return; startEruption(); chaos.add("erupcao"); }
+  else if (t === "redemoinho"){ for (let i=0;i<6;i++) spawnDevil(true); event.type = "fuga"; }
+  else if (t === "tornado"){ if (tornado) return; spawnTornado(); }
+  else if (kind === "granizo"){ chaos.add("chuva"); event.variant = "granizo"; game.nextBolt = 4; }
+  else { startChaos(t); if (t === "terremoto" || t === "cratera") life = 0.1; }     // têm duração própria
+  event.dur = 1e9; event.type = "fuga";
+  esc.live.push({ type:kind, left:life });
+}
+function escEnd(type){
+  if (type === "erupcao") chaos.delete("erupcao");                                  // o vulcão para e some em seguida
+  else if (type === "granizo"){ chaos.delete("chuva"); if (event && event.variant === "granizo") event.variant = null; }
+  else if (type === "meteoros" || type === "poeira" || type === "geiser") chaos.delete(type);
+  else if (type === "tornado"){ if (tornado && tornado.end === null) tornado.end = tornado.t; }
+  else if (type === "incendio"){ for (const p of pieces) p.fire = null; fire.cells.clear(); fire.pieces = 0; burnDirty = true; }
+}
+function escTick(dt){
+  for (let i = esc.live.length - 1; i >= 0; i--){ const L = esc.live[i]; if ((L.left -= dt) <= 0){ escEnd(L.type); esc.live.splice(i, 1); } }
+  if ((esc.nextDis -= dt) <= 0){
+    esc.nextDis = lerp(9, 4.5, clamp(esc.t/70));                                      // vai apertando
+    let n = 1 + (Math.random() < 0.55 ? 1 : 0) + (esc.t > 45 && Math.random() < 0.4 ? 1 : 0);
+    while (n-- > 0 && esc.live.length < 5) escLaunch();
+  }
+}
+function startEscape(){
+  pcStandBtn(false);
+  esc.ph = "gate"; esc.t = 0; pc.sit = false; pc.trans = 0; pc.from = null;
+  game.mode = "scene"; game.black = 1; touches.clear(); keys.clear();
+  const h = guardHouse(); h.door.locked = false;
+  clearDisasters(); event = null;
+}
+const camLook = (px, py, pz, tx, ty, tz) => { cam.x = wrap(px); cam.y = py; cam.z = wrap(pz); const dx = delta(tx - px), dz = delta(tz - pz); cam.yaw = Math.atan2(dx, dz); cam.pitch = Math.atan2(ty - py, Math.hypot(dx, dz)); cam.roll = 0; };
+function escText(txt){
+  let e = document.getElementById("escEnd");
+  if (!e){ e = document.createElement("div"); e.id = "escEnd";
+    e.style.cssText = "position:fixed;left:0;right:0;top:40%;z-index:9;text-align:center;color:#e8ebe4;font:bold 28px 'Courier New',monospace;letter-spacing:5px;text-shadow:2px 2px 0 #000;pointer-events:none;display:none"; document.body.appendChild(e); }
+  e.textContent = txt || ""; e.style.display = txt ? "block" : "none";
+}
+function escHud(show, dist, a){
+  let e = document.getElementById("escHud");
+  if (!e){ e = document.createElement("div"); e.id = "escHud";
+    e.style.cssText = "position:fixed;left:50%;top:8px;transform:translateX(-50%);z-index:5;text-align:center;color:#e8ebe4;font:bold 13px 'Courier New',monospace;text-shadow:1px 1px 0 #000;pointer-events:none;display:none";
+    e.innerHTML = '<div id="escArrow" style="font-size:26px;line-height:26px;color:#d8b020">▲</div><div id="escDist"></div>'; document.body.appendChild(e); }
+  e.style.display = show ? "block" : "none";
+  if (show){ document.getElementById("escArrow").style.transform = "rotate(" + a + "rad)"; document.getElementById("escDist").textContent = "ESCOTILHA " + dist + " m"; }
+}
+function hatchPuff(){ world.puffs.push({ x:wrap(HATCH.x + rand(-0.8,0.8)), y:0.95, z:wrap(HATCH.z + rand(-0.8,0.8)), t:0, life:3, size:0.7 }); }
+function updateEscape(dt, h){
+  esc.t += dt;
+  const H = HATCH, t = esc.t;
+  if (esc.ph === "gate"){            // cena: a escotilha se destranca e abre
+    const k = clamp(t/12);
+    camLook(H.x - lerp(12,6.5,k), lerp(2.0,3.4,k), H.z - lerp(14,8,k), H.x, 0.9, H.z);
+    cam.yaw += Math.sin(t*0.4)*0.02;
+    game.black = t < 1.4 ? 1 - smooth(t/1.4) : t > 10.6 ? smooth((t-10.6)/1.4) : 0;
+    if (!esc.sound && t > 0.4){ esc.sound = 1; startSiren(8); }
+    if (esc.sound === 1 && t > 1.8){ esc.sound = 2; burst({ type:"lowpass", freq:200, to:60, dur:6, gain:0.9, brown:true, attack:0.5 }); }
+    if (esc.sound === 2 && t > 1.8 && t < 3.2 && Math.random() < dt*6) sfx.valve(1);
+    if (esc.sound === 2 && t > 3.2){ esc.sound = 3; sfx.hatch(1); }
+    esc.open = t > 3.2 ? clamp((t - 3.2)/2.2) : 0;
+    if (t > 3.2 && t < 9 && Math.random() < dt*5) hatchPuff();
+    game.shake = t > 1.8 && t < 7 ? 0.2 : 0;
+    if (t >= 12){ esc.ph = "map"; esc.t = 0; esc.sound = 0; esc.open = 1; player.yaw = 0; player.pitch = 0; }
+  } else if (esc.ph === "map"){
+    const M = h.map, k = clamp(t/8);
+    camLook(M.x0 + 0.7 - 0.0, 1.55, M.z - lerp(1.7,1.25,k), M.x0 + 0.7, 1.55, M.z);
+    if (esc.sound === 0 && t > 1.7){ esc.sound = 1; burst({ freq:3000, to:1200, q:1, dur:1.2, gain:0.12 }); }
+    esc.fall = clamp((t - 1.8)/3.2);
+    if (esc.fall > 0.02 && esc.reveal === 0){ esc.reveal = 0.01; esc.mapDirty = true; }
+    if (esc.fall >= 1 && esc.reveal < 1){ esc.reveal = 1; esc.mapDirty = true; burst({ freq:1500, to:900, q:2, dur:0.08, gain:0.18 }); }
+    game.black = t < 1 ? 1 - smooth(t) : t > 6.8 ? smooth((t - 6.8)/1.2) : 0;
+    if (t >= 8){
+      esc.ph = "run"; esc.t = 0; esc.sound = 0; game.mode = "alive"; game.black = 0; game.next = 1e9;
+      cam.roll = 0; game.hurt = 0;
+      event = { type:"fuga", t:0, dur:1e9, tsunami:null, rain:null }; esc.nextDis = 1;
+    }
+  } else if (esc.ph === "run"){      // corre até a escotilha enquanto o mundo desaba
+    if (event) event.t = 0;
+    escTick(dt);
+    if (Math.random() < dt*1.5) hatchPuff();
+    const dx = delta(H.x - player.x), dz = delta(H.z - player.z), dist = Math.hypot(dx, dz);
+    escHud(game.mode === "alive", Math.round(dist), Math.atan2(dx, dz) - player.yaw);
+    if (game.mode === "alive" && dist < 2.5){
+      esc.ph = "end"; esc.t = 0; esc.sound = 0; game.mode = "scene"; touches.clear(); keys.clear();
+      esc.fromX = player.x; esc.fromZ = player.z; esc.fromYaw = player.yaw; esc.fromPitch = player.pitch; escHud(false);
+    }
+  } else if (esc.ph === "end"){      // desce a escada e a tela escurece
+    const dx = delta(H.x - esc.fromX), dz = delta(H.z - esc.fromZ), k = smooth(clamp(t/2.4)), a = Math.atan2(dx, dz);
+    player.x = wrap(esc.fromX + dx*0.55*k); player.z = wrap(esc.fromZ + dz*0.55*k);
+    cam.x = player.x; cam.z = player.z; cam.roll = 0;
+    cam.y = EYE - smooth(clamp((t - 1.6)/2.4))*1.0;
+    cam.yaw = esc.fromYaw + Math.atan2(Math.sin(a - esc.fromYaw), Math.cos(a - esc.fromYaw))*k;
+    cam.pitch = lerp(esc.fromPitch, -1.15, smooth(clamp((t - 0.6)/2.4)));
+    if (esc.sound === 0 && t > 1.8){ esc.sound = 1; }
+    if (esc.sound === 1 && Math.floor(t*3) !== Math.floor((t - dt)*3)) burst({ freq:rand(500,900), to:rand(200,400), q:6, dur:0.09, gain:0.22 });
+    game.black = smooth(clamp((t - 3.4)/2.2));
+    if (t > 6) escText("VOCÊ ESCAPOU");
+    if (t > 12){
+      escText(""); esc.ph = "done";
+      if (MP.on) mpLeave("Você escapou da Planície!"); else resetGame();
+    }
+  }
+}
+
+/* --- mobília, desenho, atmosfera e Caos --- */
+function guardFurniture(f){
+  const { thing, add, cx, cz } = f, h = f.h;
+  f.bed(-3.6,0.35, -2.6,2.6); f.fridge(-3.5,-2.5); f.rug(-2.0,-1.9, 0.6,-0.1);
+  f.table(-0.9,-1.55, 0.5,-0.75); f.chair(-1.5,-1.4,"right");
+  // mesa do computador na parede da direita
+  thing(2.9,-0.7, 3.6,1.5, 0.76, (g,x0,z0,x1,z1) => {
+    box(g("floor"), x0,0.72,z0, x1,0.76,z1); f.legs(g, x0+0.03,z0+0.03,x1-0.03,z1-0.03, f.Y,0.72, 0.07);
+    const k = [1.1,0.8,0.9,0.75,1.2,0.5], zc = cz + 0.4;
+    box(g("beige"), 3.25+cx,0.76,zc-0.12, 3.5+cx,0.8,zc+0.12, k);
+    box(g("beige"), 3.25+cx,0.8,zc-0.28, 3.58+cx,1.2,zc+0.28, k);
+    box(g("beige"), 2.95+cx,0.76,zc-0.2, 3.15+cx,0.785,zc+0.2, k);
+    box(g("beige"), 2.98+cx,0.76,zc+0.3, 3.05+cx,0.78,zc+0.36, k);
+    box(g("beige"), 3.1+cx,0.76,zc+0.7, 3.55+cx,1.2,zc+1.1, k);
+    box(g("iron"), 3.1+cx,1.0,zc+0.7-0.014, 3.12+cx,1.03,zc+0.7);
+  }, {kind:"metal"});
+  f.chair(2.1,0.18,"left");
+  h.pc = { x:cx + 3.245, z:cz + 0.4, yaw:Math.PI/2 };
+  // mapa na parede do fundo, com moldura
+  const mx = cx - 1.45, mz = cz + 2.56;
+  h.map = { x0:mx - 0.7, cx:mx, z:mz, w:1.5, y0:0.8, y1:2.3 };
+  add(g => {
+    const w = g("wood"), s = [1.0,0.8,0.9,0.75,1.1,0.5];
+    box(w, mx-0.8,0.74,mz, mx+0.8,0.8,mz+0.06, s); box(w, mx-0.8,2.3,mz, mx+0.8,2.36,mz+0.06, s);
+    box(w, mx-0.8,0.74,mz, mx-0.75,2.36,mz+0.06, s); box(w, mx+0.75,0.74,mz, mx+0.8,2.36,mz+0.06, s);
+    box(g("iron"), mx-0.02,2.36,mz+0.02, mx+0.02,2.4,mz+0.05);
+    box(g("door"), mx-0.75,0.8,mz+0.045, mx+0.75,2.3,mz+0.06);
+  }, {kind:"wood"});
+  f.shelf(1.0,2.1, 2.5,2.55);                      // estante ao lado
+}
+const dq = (list, a, b, c, d, uv, sh) => {
+  const A = relPos(...a), B = relPos(...b), C = relPos(...c), D = relPos(...d), V = (p,i) => [p[0],p[1],p[2],uv[i*2],uv[i*2+1],sh];
+  list.push(...V(A,0),...V(B,1),...V(C,2),...V(A,0),...V(C,2),...V(D,3));
+};
+function drawGuard(light){
+  const h = guardHouse(); if (!h || !guardTex) return;
+  const u = mesh.u, near = !player.under && Math.hypot(delta(h.x - cam.x), delta(h.z - cam.z)) < 12;
+  if (near || pc.sit){
+    if (game.time - pc.last > 0.08){ pc.last = game.time; paintPC(); uploadTex(guardTex.pc); }
+    plain();
+    const lit = Math.max(light, 0.75);
+    gl.uniform1f(u.uLight, lit);
+    const M = h.map, list = [], X = M.cx - 0.75, Y1 = M.y1;
+    dq(list, [X,M.y0,M.z-0.001],[X+1.5,M.y0,M.z-0.001],[X+1.5,Y1,M.z-0.001],[X,Y1,M.z-0.001], [0,1, 1,1, 1,0, 0,0], 1.0);
+    drawDynamic(list, "guardmap");
+    // a folha rabiscada de vermelho cobre a escotilha e cai quando a cena pede
+    const f = esc.fall || 0, k = smooth(f), pl = [];
+    const [hu0, hv0] = mapUV(HATCH.x, HATCH.z), ph_ = 0.42, pw = 0.3, px = X + hu0*(1.5/MAPS) - pw/2, top = M.y1 - hv0*(1.5/MAPS) + ph_/2;
+    const fl = Math.sin(f*9)*0.12*(1 - f)*(f > 0 ? 1 : 0), tilt = k*1.45, spin = Math.sin(f*7)*0.5*(1 - f);
+    const cxp = px + pw/2 + fl, cyp = lerp(top - ph_/2, 0.08 + 0.02, k*k) + (f > 0 && f < 1 ? 0.0 : 0), czp = M.z - 0.012 - k*0.45;
+    const ux = Math.sin(spin)*0.3, uy = Math.cos(tilt), uz = -Math.sin(tilt);
+    const ln = Math.hypot(ux,uy,uz), U = [ux/ln*ph_/2, uy/ln*ph_/2, uz/ln*ph_/2], Rr = [Math.cos(spin)*pw/2, 0, Math.sin(spin)*pw/2];
+    const P0 = [cxp - Rr[0] - U[0], cyp - Rr[1] - U[1], czp - Rr[2] - U[2]], P1 = [cxp + Rr[0] - U[0], cyp + Rr[1] - U[1], czp + Rr[2] - U[2]];
+    const P2 = [cxp + Rr[0] + U[0], cyp + Rr[1] + U[1], czp + Rr[2] + U[2]], P3 = [cxp - Rr[0] + U[0], cyp - Rr[1] + U[1], czp - Rr[2] + U[2]];
+    P0[1] = Math.max(P0[1], 0.07); P1[1] = Math.max(P1[1], 0.07);
+    if (k > 0.97){ for (const p of [P0,P1,P2,P3]) p[1] = 0.075; }
+    dq(pl, P0, P1, P2, P3, [0,1, 1,1, 1,0, 0,0], 1.05);
+    drawDynamic(pl, "guardpaper");
+    // tela do computador
+    const P = h.pc, R = [Math.cos(P.yaw), -Math.sin(P.yaw)], F = [Math.sin(P.yaw), Math.cos(P.yaw)], sc = [], hw_ = 0.23, y0 = 0.86, y1 = 1.15;
+    const L = [P.x - R[0]*hw_ - F[0]*0.004, P.z - R[1]*hw_ - F[1]*0.004], Rt = [P.x + R[0]*hw_ - F[0]*0.004, P.z + R[1]*hw_ - F[1]*0.004];
+    dq(sc, [L[0],y0,L[1]],[Rt[0],y0,Rt[1]],[Rt[0],y1,Rt[1]],[L[0],y1,L[1]], [0,1, 1,1, 1,0, 0,0], 1.0);
+    gl.uniform1f(u.uLight, 1.15); drawDynamic(sc, "pcscreen");
+    gl.uniform1f(u.uLight, light);
+  }
+  plain(); gl.uniform1f(u.uLight, light);
+}
+function drawHatch(light){
+  if (!more.hatchLid) return;
+  const u = mesh.u, far = Math.hypot(delta(HATCH.x - cam.x), delta(HATCH.z - cam.z));
+  if (far > 260) return;
+  plain(); gl.uniform1f(u.uLight, light);
+  model(more.hatchLid, rollZ(1.9*smooth(esc.open)), relPos(HATCH.x - 1.0, 0.96, HATCH.z), "armor", [0.9,0.95,0.9]);
+  plain(); gl.uniform1f(u.uLight, light);
+}
+function atmoGuard(A){
+  if (esc.ph === "end"){
+    const k = smooth(clamp(esc.t/6));
+    A.fog = mixV(A.fog, [0.3,0.15,0.09], k*0.8); A.grade = mixV(A.grade, [1.2,0.86,0.7], k*0.7); A.fogB = lerp(A.fogB, 120, k*0.8); A.light *= lerp(1, 0.85, k);
+  }
+  return A;
+}
+/* Caos: cinco desastres sorteados, sem parar, por dois minutos */
+const CAOS_POOL = ["chuva","granizo","terremoto","tornado","meteoros","incendio","poeira","geiser","cratera","erupcao","redemoinho"];
+function startCaos(){
+  event.dur = 120; event.variant = null;
+  const pool = [...CAOS_POOL].sort(() => Math.random() - 0.5).slice(0, 5);
+  nd.caos = { list:pool, next:0, i:0, t:0, again:12 };
+  tone("sawtooth", 70, 45, 5, 0.1); startSiren(9);
+}
+function launchDisaster(t){
+  if (t === "erupcao"){ if (!more.volcano) startEruption(); }
+  else if (t === "redemoinho"){ for (let i=0;i<5;i++) spawnDevil(true); }
+  else startChaos(t);
+}
+function updateCaos(dt){
+  if (!event || event.type !== "caos" || !nd.caos) { if (!event) nd.caos = null; return; }
+  const C = nd.caos; if (game.mode !== "alive" && game.mode !== "swept" && game.mode !== "scene") return;
+  C.t += dt;
+  if (C.i < C.list.length){ if ((C.next -= dt) <= 0){ launchDisaster(C.list[C.i++]); C.next = rand(5,11); } }
+  else if ((C.again -= dt) <= 0){ C.again = rand(9,15); const t = C.list[Math.floor(Math.random()*C.list.length)]; if (t === "terremoto" ? !quake : t === "tornado" ? !tornado : t === "cratera" ? !world.tremor : true) launchDisaster(t); }
+  if (event.t >= 119){ nd.caos = null; clearDisasters(); }
+}
 
 /* ---------- Desenho ---------- */
 const CELL = 2;
@@ -6171,6 +6906,7 @@ function tuftAt(i, j){
     if (Math.abs(delta(x-h.x)) < h.hw+0.7 && delta(z-h.z) > -h.hd-front-0.8 && delta(z-h.z) < h.hd+0.8) return null;
   }
   if (Math.hypot(delta(x-WX), delta(z-WZ)) < 1.35) return null;
+  if (Math.abs(delta(x-HATCH.x)) < 3.4 && Math.abs(delta(z-HATCH.z)) < 3.4) return null;
   if (BUNKERS.some(([bx,bz]) => Math.abs(delta(x-bx)) < 3.1 && delta(z-bz) > -1 && delta(z-bz) < 5.2)) return null;
   return { key:a*N+b, x, z, s:0.55 + r()*0.65, ph:r()*6.28, turn:r()*3.14 };
 }
@@ -6479,6 +7215,8 @@ function render(dt){
   drawWorld(light, fogA, fogB);
   drawCreatures(light);
   drawSquad(light);
+  drawGuard(light);
+  drawHatch(light);
   drawClocks(light);
   drawSupply(light);
   drawItems(light);
@@ -6608,7 +7346,7 @@ async function mpGo(fn){
 mpEl("mpCreate").onclick = () => mpGo(n => NET.createRoom((mpEl("mpRoom").value || "").trim() || ("Sala de " + n), n));
 mpEl("mpList").onclick = e => { const id = e.target.dataset && e.target.dataset.id; if (id) mpGo(n => NET.join(id, n)); };
 mpEl("mpExit").onclick = () => mpLeave("");
-mpEl("mpSolo").onclick = () => { MP.on = false; resetGame(); MP.menu = false; mpEl("mp").style.display = "none"; startAudio(); keepAwake(); };
+mpEl("mpSolo").onclick = () => { MP.on = false; resetGame(); testeFuga(); MP.menu = false; mpEl("mp").style.display = "none"; startAudio(); keepAwake(); };
 try { mpEl("mpName").value = localStorage.getItem("pl_name") || ""; } catch(_) {}
 
 async function mpBoot(){
@@ -6631,7 +7369,7 @@ async function mpBoot(){
         if (d.target !== t){ d.target = t; sfx.door(t > 0); } }),
       flag:(k, v) => mpApply(() => {
         if (k === "key" && !key.taken) key.taken = true;
-        else if (k === "box" && v){ if (supply.box){ supply.box = null; supply.phase = "done"; game.safeKey = true; } }
+        else if (k === "box" && v){ if (supply.box){ supply.box = null; supply.phase = "done"; if (supply.guard) supply.guard = false; else game.safeKey = true; } }
         else if (k === "spawn" && v && v.n !== MP.spawnN && NET.now() - v.t < 8000) spawnDisaster(v.type, v.variant, v);
         else if (k === "supply" && v && (supply.phase === "none" || supply.phase === "done") && NET.now() - v.t < 20000){
           radio.bunker = bunkers[v.b] || null; supply.seed = v.s; clearDisasters(); supply.phase = "chaos"; supply.t = 0; supply.step = 0; supply.last = game.time;
